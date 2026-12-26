@@ -1,0 +1,57 @@
+# Local development infrastructure for Tomato Live.
+# Values written as ${NAME} are read from the .env file next to this file.
+# ${NAME:?message} stops Compose with that message when NAME is missing.
+name: tomato-live
+
+services:
+  postgres:
+    image: postgres:16.16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+    ports:
+      # 127.0.0.1 keeps the database reachable from this machine only.
+      - "127.0.0.1:${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # -h 127.0.0.1 matters: on first start, PostgreSQL runs a temporary
+      # server on a Unix socket only. Checking over TCP avoids reporting
+      # "healthy" before the real server is ready.
+      # $$ passes a literal $ so the container's shell expands the variable.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:8.12.2-alpine
+    restart: unless-stopped
+    environment:
+      # redis-cli reads REDISCLI_AUTH, so the health check needs no password
+      # on its command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    # appendonly: log every write to disk so queued jobs survive a restart.
+    # appendfsync everysec: flush once per second (fast, and a crash loses
+    # about one second of writes at most).
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --appendfsync everysec --requirepass "$$REDISCLI_AUTH"
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres_data:
+  redis_data:
