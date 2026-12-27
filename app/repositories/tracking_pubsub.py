@@ -13,7 +13,6 @@ say "look again", and the current state is read from PostgreSQL and Redis.
 import time
 import uuid
 from collections.abc import Collection
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from redis.asyncio import Redis
@@ -79,21 +78,6 @@ class TrackingPublisher:
         )
 
 
-# Describes something that arrived.
-@dataclass(frozen=True)
-class Notification:
-    """A reason to look at a channel's orders again.
-
-    Attributes:
-        channel: Name of the channel.
-        is_confirmation: True if Redis has just confirmed the subscription. From
-            now on, nothing is missed. Before, something may have been.
-    """
-
-    channel: str
-    is_confirmation: bool
-
-
 # Listens to many channels through a single connection.
 class TrackingSubscription:
     """One Pub/Sub connection. Only one task may use it.
@@ -129,14 +113,16 @@ class TrackingSubscription:
         self._channels = wanted
 
     # Waits for the next notification.
-    async def receive(self, timeout_seconds: float) -> Notification | None:
-        """Return what arrives within a short time.
+    async def receive(self, timeout_seconds: float) -> str | None:
+        """Return the channel whose orders should be looked at again.
 
         Args:
             timeout_seconds: Longest time to wait.
 
         Returns:
-            The notification, or None if nothing important arrived.
+            Name of the channel, or None if nothing important arrived. A channel is also
+            returned when Redis has just confirmed the subscription: what happened
+            before was not announced to us, so now is the time to look.
 
         Raises:
             redis.exceptions.RedisError: If the connection is broken, also if it
@@ -149,7 +135,7 @@ class TrackingSubscription:
         self._last_received = time.monotonic()
         if message["type"] not in ("subscribe", "message"):
             return None
-        return Notification(message["channel"], message["type"] == "subscribe")
+        return message["channel"]
 
     # Finds connections that died silently.
     async def _check_connection(self) -> None:

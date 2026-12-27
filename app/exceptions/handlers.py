@@ -11,7 +11,20 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.postgres import is_postgres_outage
 from app.exceptions.auth import AuthenticationError, PermissionDeniedError
-from app.exceptions.base import ApplicationError
+from app.exceptions.base import ApplicationError, RateLimitError
+from app.exceptions.demo import (
+    DemoFullError,
+    DemoHeaderMissingError,
+    DemoRateLimitError,
+    DemoScopeError,
+    DemoSessionRequiredError,
+    InvalidAccessCodeError,
+)
+from app.exceptions.limits import (
+    DemoOrderQuotaError,
+    TooManyRequestsError,
+    TooManyStreamsError,
+)
 from app.exceptions.offers import (
     AcceptanceUnavailableError,
     OfferAccessDeniedError,
@@ -24,8 +37,15 @@ from app.exceptions.offers import (
     RiderOfflineError,
     RiderUnavailableError,
 )
+from app.exceptions.operations import (
+    InvalidOperatorCodeError,
+    OperatorRateLimitError,
+    OperatorSignInRequiredError,
+)
 from app.exceptions.orders import (
+    AcceptanceExpiredError,
     IdempotencyConflictError,
+    InvalidCursorError,
     InvalidStatusTransitionError,
     OrderAccessDeniedError,
     OrderNotFoundError,
@@ -53,9 +73,11 @@ ERROR_STATUS_CODES: dict[type[ApplicationError], int] = {
     RestaurantNotFoundError: status.HTTP_404_NOT_FOUND,
     OrderNotFoundError: status.HTTP_404_NOT_FOUND,
     OrderAccessDeniedError: status.HTTP_403_FORBIDDEN,
+    InvalidCursorError: status.HTTP_422_UNPROCESSABLE_CONTENT,
     IdempotencyConflictError: status.HTTP_409_CONFLICT,
     InvalidStatusTransitionError: status.HTTP_409_CONFLICT,
     OrderNotPaidError: status.HTTP_409_CONFLICT,
+    AcceptanceExpiredError: status.HTTP_409_CONFLICT,
     # Riders
     RiderNotFoundError: status.HTTP_404_NOT_FOUND,
     RiderAccessDeniedError: status.HTTP_403_FORBIDDEN,
@@ -72,6 +94,20 @@ ERROR_STATUS_CODES: dict[type[ApplicationError], int] = {
     AcceptanceUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
     # Tracking
     TrackingUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    # Demonstration
+    InvalidAccessCodeError: status.HTTP_403_FORBIDDEN,
+    DemoSessionRequiredError: status.HTTP_401_UNAUTHORIZED,
+    DemoHeaderMissingError: status.HTTP_403_FORBIDDEN,
+    DemoScopeError: status.HTTP_403_FORBIDDEN,
+    DemoRateLimitError: status.HTTP_429_TOO_MANY_REQUESTS,
+    DemoFullError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    TooManyRequestsError: status.HTTP_429_TOO_MANY_REQUESTS,
+    DemoOrderQuotaError: status.HTTP_429_TOO_MANY_REQUESTS,
+    TooManyStreamsError: status.HTTP_429_TOO_MANY_REQUESTS,
+    # Operators
+    OperatorSignInRequiredError: status.HTTP_401_UNAUTHORIZED,
+    InvalidOperatorCodeError: status.HTTP_403_FORBIDDEN,
+    OperatorRateLimitError: status.HTTP_429_TOO_MANY_REQUESTS,
     # Payment webhook
     InvalidSignatureError: status.HTTP_401_UNAUTHORIZED,
     MalformedJsonError: status.HTTP_400_BAD_REQUEST,
@@ -95,13 +131,17 @@ async def handle_application_error(
     Returns:
         A response in FastAPI's usual ``{"detail": ...}`` format.
     """
+    headers = {}
     # HTTP requires a 401 to name the expected kind of credentials. Webhook
-    # signatures are not a standard kind, so only tokens are announced.
-    is_token_error = isinstance(error, AuthenticationError)
+    # signatures and cookies are not a standard kind, so only tokens are announced.
+    if isinstance(error, AuthenticationError):
+        headers["WWW-Authenticate"] = "Bearer"
+    if isinstance(error, RateLimitError):
+        headers["Retry-After"] = str(error.retry_after_seconds)
     return JSONResponse(
         status_code=ERROR_STATUS_CODES[type(error)],
         content={"detail": error.message},
-        headers={"WWW-Authenticate": "Bearer"} if is_token_error else None,
+        headers=headers,
     )
 
 

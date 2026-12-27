@@ -11,7 +11,10 @@ from pydantic import SecretStr
 from app.core.security import (
     Actor,
     ActorRole,
+    _derive_operator_key,
     create_access_token,
+    create_operator_token,
+    is_operator_token,
     verify_access_token,
 )
 from app.exceptions.auth import AuthenticationError
@@ -113,3 +116,54 @@ def test_changed_role_breaks_the_signature() -> None:
 
     with pytest.raises(AuthenticationError):
         verify_access_token(f"{header}.{other_payload}.{signature}", SECRET)
+
+
+# --- Operators ---
+
+CODE = SecretStr("unit-test-operator-code")
+
+
+# Checks the normal case.
+def test_operator_token_is_accepted_until_it_expires() -> None:
+    """The token works for its lifetime and not longer."""
+    fresh = create_operator_token(SECRET, CODE, 60, time.time())
+    old = create_operator_token(SECRET, CODE, 60, time.time() - 61)
+
+    assert is_operator_token(fresh, SECRET, CODE)
+    assert not is_operator_token(old, SECRET, CODE)
+
+
+# Checks what ends all sessions of operators at once.
+def test_operator_token_depends_on_secret_and_code() -> None:
+    """Whoever changes one of the two signs out everybody."""
+    token = create_operator_token(SECRET, CODE, 60, time.time())
+
+    assert not is_operator_token(token, SecretStr("y" * 64), CODE)
+    assert not is_operator_token(token, SECRET, SecretStr("another-operator-code"))
+
+
+# Checks that the two kinds of tokens cannot be exchanged.
+def test_actors_and_operators_are_different() -> None:
+    """Both are signed with keys that come from one secret, but not with the same."""
+    actor = create_access_token(ACTOR, SECRET, 60, time.time())
+    operator = create_operator_token(SECRET, CODE, 60, time.time())
+
+    assert not is_operator_token(actor, SECRET, CODE)
+    with pytest.raises(AuthenticationError):
+        verify_access_token(operator, SECRET)
+
+
+# Checks that arbitrary cookies are refused.
+@pytest.mark.parametrize("token", ["", "x", "a.b.c", "ä", make_token(sub="operator")])
+def test_nonsense_is_no_operator_token(token: str) -> None:
+    """The answer is no, and never an error."""
+    assert not is_operator_token(token, SECRET, CODE)
+
+
+# Checks that a token without an end is refused.
+def test_operator_token_needs_an_expiration() -> None:
+    """Even with the right key, a token must say when it ends."""
+    key = _derive_operator_key(SECRET, CODE)
+    token = jwt.encode({"sub": "operator", "iat": int(time.time())}, key, "HS256")
+
+    assert not is_operator_token(token, SECRET, CODE)

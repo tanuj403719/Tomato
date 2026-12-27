@@ -1,0 +1,10 @@
+{
+  // Rules for the end-to-end tests. They run in Node.js and control a browser from outside.
+  "extends": "./tsconfig.node.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.e2e.tsbuildinfo",
+    // Functions that the tests hand to the browser also know the page.
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": ["e2e", "playwright.config.ts"]
+}

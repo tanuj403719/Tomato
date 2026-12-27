@@ -14,7 +14,6 @@ import math
 import os
 import random
 import statistics
-import subprocess
 import sys
 import time
 import uuid
@@ -112,11 +111,11 @@ async def running_server(settings: Settings) -> AsyncIterator[httpx.AsyncClient]
         "REDIS_KEY_PREFIX": settings.redis_key_prefix,
         "LOG_LEVEL": "WARNING",
     }
-    server = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)],
+    server = await asyncio.create_subprocess_exec(
+        *(sys.executable, "-m", "uvicorn", "app.main:app", "--port", str(PORT)),
         env=environment,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
     )
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{PORT}") as client:
@@ -130,7 +129,8 @@ async def running_server(settings: Settings) -> AsyncIterator[httpx.AsyncClient]
             yield client
     finally:
         server.terminate()
-        server.wait(10)
+        async with asyncio.timeout(10):
+            await server.wait()
 
 
 # Creates riders and their orders.

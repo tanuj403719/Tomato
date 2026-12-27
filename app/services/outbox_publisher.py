@@ -118,8 +118,9 @@ class OutboxPublisherService:
             How many events were claimed and whether Redis worked.
 
         Raises:
-            Exception: Any PostgreSQL error or timeout. Events that were claimed
-                become available again when their claims expire.
+            Exception: Any PostgreSQL error or timeout. Events that were claimed are
+                given back if possible. Otherwise they become available when their
+                claims expire.
         """
         # A new token each time, so even an earlier claim of this same publisher
         # can be told apart.
@@ -141,23 +142,69 @@ class OutboxPublisherService:
         time_per_event = 2 * self._settings.outbox_operation_timeout_seconds
         is_redis_available = True
         remaining = list(events)
-        while (
-            remaining
-            and is_redis_available
-            and not stop.is_set()
-            # Never send an event that someone else may already have taken over.
-            and time.monotonic() + time_per_event <= lease_end
-        ):
-            is_redis_available = await self._publish(remaining.pop(0), token)
+        try:
+            while (
+                remaining
+                and is_redis_available
+                and not stop.is_set()
+                # Never send an event that someone else may already have taken over.
+                and time.monotonic() + time_per_event <= lease_end
+            ):
+                is_redis_available = await self._publish(remaining[0], token)
+                # Only now, so that an event whose result was not recorded is still
+                # here.
+                remaining.pop(0)
+        except Exception:
+            await self._try_release(remaining, token)
+            raise
 
         if remaining:
-            async with self._transaction() as outbox:
-                await outbox.release([event.id for event in remaining], token)
-            logger.info(
-                "Events released untried",
-                extra={"publisher": self._publisher_id, "events": len(remaining)},
-            )
+            await self._release(remaining, token)
         return BatchResult(len(events), is_redis_available)
+
+    # Gives back events that are not finished.
+    async def _release(self, events: Sequence[ClaimedEvent], token: uuid.UUID) -> None:
+        """Make events available again at once, for this publisher or another one.
+
+        Args:
+            events: Events that were claimed.
+            token: Token they were claimed with.
+        """
+        async with self._transaction() as outbox:
+            await outbox.release([event.id for event in events], token)
+        logger.info(
+            "Events released",
+            extra={"publisher": self._publisher_id, "events": len(events)},
+        )
+
+    # Gives events back after PostgreSQL has failed.
+    async def _try_release(
+        self, events: Sequence[ClaimedEvent], token: uuid.UUID
+    ) -> None:
+        """Try once to give events back, although PostgreSQL has just failed.
+
+        Often it was only slow for a moment. The events are then sent after one second,
+        and not half a minute later, when the claim ends. The first of them may have
+        been sent already. It is sent again, which the dispatch worker recognises.
+
+        Events whose result was recorded after all no longer have our token. They are
+        never changed.
+
+        Args:
+            events: Events that were claimed and not finished.
+            token: Token they were claimed with.
+        """
+        try:
+            await self._release(events, token)
+        except Exception as error:  # noqa: BLE001 - the first error is the one that counts
+            logger.warning(
+                "Events not released, waiting for the end of the claim",
+                extra={
+                    "publisher": self._publisher_id,
+                    "events": len(events),
+                    "error_type": type(error).__name__,
+                },
+            )
 
     # Handles one claimed event from start to end.
     async def _publish(self, event: ClaimedEvent, token: uuid.UUID) -> bool:

@@ -1,6 +1,7 @@
 """Tests against the real PostgreSQL and Redis containers."""
 
 import asyncio
+from typing import Annotated
 
 import pytest
 from fastapi import Depends
@@ -17,6 +18,8 @@ from tests.integration.network import open_proxy
 from tests.integration.workers import through_proxy
 
 pytestmark = pytest.mark.integration
+
+DbSession = Annotated[AsyncSession, Depends(get_db_session)]
 
 
 # Checks readiness with real connections.
@@ -41,7 +44,7 @@ async def test_session_rolls_back_when_request_fails() -> None:
 
     # Changes the database and then fails before committing.
     @app.post("/test-failing-write")
-    async def failing_write(session: AsyncSession = Depends(get_db_session)) -> None:
+    async def failing_write(session: DbSession) -> None:
         """Create a temporary table and raise an error.
 
         Args:
@@ -55,7 +58,7 @@ async def test_session_rolls_back_when_request_fails() -> None:
 
     # Reports whether the table from the failed request still exists.
     @app.get("/test-table-exists")
-    async def table_exists(session: AsyncSession = Depends(get_db_session)) -> bool:
+    async def table_exists(session: DbSession) -> bool:
         """Look for the temporary table.
 
         Args:

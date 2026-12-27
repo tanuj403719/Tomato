@@ -2529,3 +2529,1338 @@ The development data was compared with a checksum per table before and after: id
   they are kept.
 - Tables grow forever. Old outbox events and offers are not archived.
 - An order without any event is only reported. A person must look at it.
+
+## Task 11: Frontend foundation and design system
+
+### Objective
+
+Give the system a face: a website with a design of its own, four interfaces, and a real connection to the
+backend. Only the foundation. Placing orders, accepting offers, maps and charts follow in later tasks.
+
+### What was found first
+
+- The backend runs on port 8000. `/health` is at the root, all business endpoints begin with `/api`.
+- `/health` reports PostgreSQL and Redis separately, but nothing about the two workers.
+- No earlier task is unfinished. The backend was not changed in this task.
+- For later tasks, the backend lacks: lists of orders, riders and restaurants, a role for operators, and a
+  simulated payment that the server signs itself. The pages say so instead of showing invented data.
+
+### Architecture
+
+```
+Browser                                                       Server
+┌──────────────────────────────────────────────────────┐
+│ routes     which address shows which page            │
+│   layouts    frame with navigation                   │
+│     pages / features    content                      │
+│       useHealth()       what is the current state?   │
+│         TanStack Query    stores answers, repeats    │
+│           api/health.ts     GET /health, checks it   │     Vite or Nginx        FastAPI
+│             api/client.ts     Axios, errors, token ──┼───> passes it on ──────> :8000
+└──────────────────────────────────────────────────────┘     same origin
+```
+
+Each layer knows only the next one. A component never sees Axios, and `api/` never sees React.
+
+| Folder in `frontend/src/` | Responsibility |
+|---|---|
+| `api/` | Talks to the backend: client, errors, one file per topic |
+| `components/ui/` | Basic parts from shadcn/ui, adapted to our design |
+| `components/common/` | Our own parts, used by several features |
+| `config/` | Checked settings, and the list of the four interfaces |
+| `features/` | One folder per topic: `customer`, `restaurant`, `rider`, `operations`, `health` |
+| `hooks/` | Reusable behaviour without a look |
+| `layouts/` | Frames around the pages |
+| `lib/` | Setup of libraries |
+| `pages/` | Pages that belong to no feature: landing page, 404, crash |
+| `routes/` | The table of addresses |
+| `types/` | Formats of the backend |
+| `test/` | Helpers for tests |
+
+### Basic ideas
+
+- **Component:** a function that returns a piece of the page. **Props** are its inputs. **State** is what it
+  remembers, for example whether a menu is open. When state changes, React draws the component again.
+- **Hook:** a function whose name begins with `use`. It gives a component abilities, such as state or data.
+- **Single-page application:** the browser loads one HTML file. Afterwards, JavaScript changes the content and the
+  address. That is fast, but the title, the focus and the scroll position must be cared for by hand.
+- **HTTP client:** an object that sends requests with the same address, time limit and error handling every time.
+- **Interceptor:** a function that every request or answer passes. One adds the token, one translates errors.
+- **Query and mutation:** a query reads and can be repeated without harm. A mutation changes something.
+- **Why a POST must not be repeated blindly:** after a timeout, nobody knows whether the server did the work. A second
+  POST could place a second order. Our orders have an idempotency key against that, other changes may not.
+- **Cache:** a store for answers. **Query key:** the name of an answer in it, such as `["health"]`. Components
+  with the same key share one request.
+- **staleTime:** how long an answer counts as fresh (10 seconds). Fresh answers are not requested again.
+- **gcTime:** how long an answer stays stored when no component uses it any more (5 minutes).
+- **Environment variable:** a setting outside of the code. Vite writes `VITE_` variables into the files while
+  building, so they are public and fixed afterwards.
+- **Origin:** protocol, address and port together. **CORS** is the rule that lets a page read answers of another
+  origin only if that server allows it. The browser enforces it to protect users: otherwise, any page could
+  read data of other websites with their login. It does not protect the server; programs such as curl ignore it.
+- **Development proxy:** Vite receives the request and passes it on. The browser sees one origin and needs no CORS.
+- **Design token:** a name for a design decision, such as `--primary`. Change it once, and it changes everywhere.
+- **Discriminated union:** a type with several cases and a field that names the case. Values that make no sense in
+  a case cannot be used there.
+
+### Design
+
+Idea: signs and transit maps, because the product is about routes. The typeface Barlow was inspired by road signs.
+The way of an order is drawn as a line with stops, and the search for a rider is its dashed part. Dashed
+always means "not there yet", also for planned features.
+
+- Red belongs to the main action, the current page and the route. "Down" is a different crimson and always has its own
+  shape and a word, so nobody depends on colours.
+- Square corners and lines instead of shadows. One dark surface for the board and the sidebar.
+- All tokens are in `src/index.css`.
+
+### Connection to the backend
+
+| Case | API | PostgreSQL and Redis |
+|---|---|---|
+| First answer not there yet | Checking | Checking |
+| 200 with a report | Reachable | Up |
+| 503 with a report | Reachable | Up or down, as reported |
+| No answer, timeout, 502, or an answer that is not a report | Unreachable | **Unknown**, because only the API can check them |
+
+"Background workers" always says **Not reported**: HTTP 200 of the API proves nothing about them. Each visible tab
+sends one request every 15 seconds. Hidden tabs send none, and check at once when somebody returns.
+
+### Files, components and functions
+
+| File | Name | Purpose |
+|---|---|---|
+| `main.tsx`, `App.tsx` | `App` | Start: store for answers and router |
+| `config/readConfig.ts` | `readConfig`, `readInteger`, `readBaseUrl` | Check the settings. Wrong ones stop the build |
+| `config/portals.ts` | `portals`, `Portal` | Name, address, icon and role of each interface |
+| `api/client.ts` | `createApiClient`, `publicApiClient` | HTTP client, with an optional source for a token |
+| `api/errors.ts` | `ApiError`, `toApiError`, `fromResponse`, `toFieldError`, `isErrorResponse` | One format for all errors. Contains no request, so no token can leak |
+| `api/health.ts` | `getHealth`, `isHealthResponse`, `isDependencyStatus` | Reads and checks the health report |
+| `lib/queryClient.ts` | `createQueryClient`, `shouldRetry` | Rules for storing and repeating |
+| `types/api.ts`, `types/actor.ts` | `HealthResponse`, `ErrorResponse`, `ActorRole`, ... | Formats of the backend |
+| `features/health/healthState.ts` | `HealthState`, `toHealthState` | The four cases above |
+| `features/health/useHealth.ts` | `useHealth` | Current state, regular checks, "check now" |
+| `features/health/` | `ApiStatusIndicator`, `SystemStatusPanel` | Short and long display |
+| `features/customer/`, `rider/`, `restaurant/` | `CustomerPage`, `RiderPage`, `RestaurantPage` | Foundations of the portals |
+| `features/operations/` | `OperationsOverviewPage`, `OperationsSectionPage`, `operationsSections` | Control center and its planned views |
+| `layouts/` | `RootLayout`, `SiteLayout`, `SiteHeader`, `PortalLayout`, `OperationsLayout`, `SkipLink` | Frames, navigation, menus of small screens |
+| `pages/landing/` | `LandingPage`, `PortalBoard`, `OrderRoute`, `ArchitectureOverview` | Landing page |
+| `pages/` | `NotFoundPage`, `RouteErrorPage` | 404, and a crash of the website |
+| `routes/routes.tsx` | `routes` | Table of addresses |
+| `components/common/` | `StatusIndicator`, `StatusShape`, `PageHeader`, `PlannedFeature`, `LoadingState`, `ErrorState`, `EmptyState`, `Logo` | Shared parts |
+| `components/ui/` | `Button`, `Badge`, `Card`, `Skeleton`, `Sheet` | Basic parts |
+| `hooks/` | `useDocumentTitle`, `useFocusOnNavigation` | Title of the tab; focus after a page change |
+| `test/` | `renderApp`, `startServer`, `answer` | Helpers for tests |
+
+Settings of the tools: `package.json`, `package-lock.json`, `vite.config.ts` (development server, proxy, build, tests),
+`tsconfig*.json` (types for browser, tests and tools), `eslint.config.js`, `components.json` (shadcn/ui), `.env.example`.
+
+Outside of `frontend/`, only `.gitignore` (`node_modules/`), `README.md` and this file changed.
+
+### Technologies
+
+| Package | Purpose |
+|---|---|
+| React, React DOM | Components, and drawing them in the browser |
+| TypeScript 6.0 | Types. Version 7 is not supported by the lint tools yet |
+| Vite | Development server and build |
+| Tailwind CSS, tw-animate-css | Styles as small classes; animations of the menu |
+| shadcn/ui | Not a package: its components are copied into our code. They need Radix UI (behaviour of dialogs), class-variance-authority (variants) and cn (joins classes) |
+| React Router | Addresses and pages |
+| TanStack Query | Answers of the server: storing, repeating, sharing |
+| Axios | HTTP client |
+| Lucide | Icons |
+| Fontsource Barlow | The typeface, delivered by our own server |
+| Vitest, React Testing Library, jsdom | Tests: runner, use like a person, imitation of a browser |
+| ESLint, Prettier | Finds mistakes; formats |
+
+Leaflet and Recharts are not installed, because nothing uses them yet. Their pages should be loaded only when somebody
+opens them (`lazy` in the route), so the landing page stays small.
+
+### Security
+
+- **Hiding a page protects nothing.** Everybody can change the code in their own browser, or send requests without it.
+  Only the checks of the backend count. A protected route in the frontend is only convenience.
+- No token, password or signing secret is in the code or in the finished files. This was checked.
+- Each portal will get its own client with its own token, so one portal cannot send the token of another.
+- Operators: the backend has no role for them. Before the control center shows data, their access must be designed.
+- Test actors and simulated payments must be created by the server. `POST /api/eval/actors` gives a token to
+  everybody who asks. The proxy forwards it like every other `/api` path, so a public server must block or protect it.
+
+### Problems and solutions
+
+| Problem | Solution |
+|---|---|
+| The suggested base address `/api` would have led to `/api/health`, which does not exist | The setting is the address of the server, and the paths are complete, as in Swagger UI. `/api` is refused with an explanation |
+| Vite answers 500 if the backend is not running, as if it had crashed | The proxy answers 502 like Nginx |
+| A wrongly configured server answers `/health` with our own `index.html` and 200 | The content is checked, not only the status |
+| After a failed check, TanStack Query still has the last good answer | Errors win: old values are never shown as current |
+| ESLint 9 is no longer supported, and the plugin for accessibility needs it | ESLint 10, and accessibility was checked in the browser with axe |
+
+### Assumptions to confirm
+
+- Visitors use a current browser. The interface is in English and has only a light theme.
+- The state of the workers stays unknown until the backend reports it.
+- The TypeScript formats were copied by hand. If the backend changes, they must change too.
+
+### Test results
+
+| Check | Result |
+|---|---|
+| Types, lint, production build | No errors, no warnings |
+| Frontend tests | **60 passed**, 0 failed, in 7 files |
+| Backend tests | **840 passed**, 0 failed, the same as before this task |
+| 13 deliberate faults in temporary copies | All detected |
+| Accessibility with axe in Chrome: 8 pages, 5 widths (320 to 1440 pixels) | 0 violations, no page scrolls sideways |
+
+Checked in Chrome with the production build and real programs, not with replaced answers:
+
+| Situation | What the website showed |
+|---|---|
+| Backend not running | API unreachable, databases unknown |
+| Redis not reachable for the backend | API reachable, PostgreSQL up, Redis down |
+| Everything running | All up, workers not reported |
+| Backend frozen | Unreachable after 10 seconds, "did not answer in time" |
+| Backend killed, nobody clicks | Unreachable after the next regular check, 15 seconds later |
+
+
+### Remaining limitations
+
+- The portals have no functions yet. They need sign-in for test actors first.
+- The control center and the board of the restaurant need new endpoints that deliver lists.
+- The libraries are 504 kB (164 kB compressed). Most of it is React and the router.
+- There are no automatic tests in a real browser. The checks in Chrome were done by hand with scripts.
+- Only Chrome was used, no Safari, Firefox or real phone.
+
+### Suggested next task
+
+Sign-in for test actors, designed on the server side, and then the first complete way of an order: place, pay
+(simulated and signed by the server), accept, and make ready.
+
+## Task 12: Demo sessions, customer portal and restaurant portal
+
+### Objective
+
+Make the website work: a visitor starts a demonstration, places an order, pays with simulated money, and
+manages the same order as the restaurant. Everything uses the real backend. The rider portal and the control
+center follow later.
+
+### What was found first
+
+- Tokens could only come from `POST /api/eval/actors`, which gives them to everybody who asks. That is not
+  acceptable for a website.
+- The payment webhook needs a signature. The browser must never know the secret for it.
+- There was no list of orders and no way to show a restaurant's name.
+- The state machine, the idempotency of orders and the webhook already did what the portals need. They were reused.
+
+### Architecture
+
+```
+Browser                                    FastAPI                               Storage
+DemoSessionProvider ── cookie ──────────> /api/demo/session ── EvalService ───> PostgreSQL: actors
+  │  tokens, only in memory  <───────────      │                                Redis: session, limits
+  │
+  ├─ customer client ── customer token ──> /api/orders ─────── OrderService ──> PostgreSQL: orders
+  │                 └── cookie + token ──> /api/demo/orders/{id}/payment
+  │                                            DemoPaymentService signs an event
+  │                                            └> existing webhook code checks it ──> PostgreSQL
+  │
+  └─ restaurant client ─ restaurant token ─> /api/orders, /api/orders/{id}/status
+                                               READY ──> outbox ──> publisher ──> dispatch worker
+```
+
+The ordinary API does not know the session. It trusts only tokens, as before. The session only decides who
+receives tokens, and for which actors.
+
+### Basic ideas
+
+- **Authentication** answers "who are you?", **authorization** "may you do this?". The token proves the actor. The
+  backend then checks the role and whether the order belongs to that actor.
+- **Session:** the server remembers something about a visitor. The browser has only a random secret that leads to it.
+  The server can end it at any moment.
+- **JWT:** the token itself contains who somebody is and until when, with a signature. Nothing must be looked up, but it
+  cannot be taken back. That is why it lives for only 15 minutes here.
+- We use both: a session that can be ended, which hands out short tokens for the API.
+- **HttpOnly cookie:** the browser stores and sends it, but JavaScript cannot read it. Malicious code in the page
+  cannot steal it.
+- **CSRF:** another website makes the visitor's browser send a request, and the browser adds the cookie by itself.
+  Two protections: `SameSite=Strict` (the cookie is not sent then) and the header `X-Demo-Request` (another website
+  cannot add it without our permission).
+- **Rate limiting:** counting attempts and refusing too many. Without it, somebody could guess the code, or fill the
+  database with actors.
+- **Idempotency:** doing something twice has the same result as doing it once. If the answer to an order is lost,
+  the website sends the same key again, and the backend returns the first order.
+- **Pagination:** a list is delivered in parts. With an **offset** ("skip 40"), the database reads all skipped rows, and new
+  orders move entries to another page. A **cursor** ("continue behind this order") has neither problem.
+- **Index:** a sorted directory of a table. Ours is sorted by owner and time, exactly like the question.
+- **Ownership filter:** "only orders of this customer" is part of the SQL query and comes from the token. It cannot be
+  forgotten or changed by the visitor.
+- **Context and Provider:** the provider holds a value, and all components below can read it without passing it
+  through every level. Here: the session.
+- **Polling:** asking again regularly, here every 4 seconds. **Invalidation:** marking stored answers as outdated, so they are
+  read again.
+- **Optimistic update:** showing the success before the server confirms it. **Pessimistic:** waiting for the answer.
+  Payments and acceptance are pessimistic, because showing "paid" and taking it back would be wrong.
+
+### New endpoints
+
+| Endpoint | Who | Purpose |
+|---|---|---|
+| `POST /api/demo/session` | Access code | Start a session, or return the running one |
+| `GET /api/demo/session` | Everybody | The session with new tokens, or null |
+| `DELETE /api/demo/session` | Cookie | End the session |
+| `GET /api/demo/restaurants` | Cookie | Restaurants of the session |
+| `POST /api/demo/orders/{order_id}/payment` | Cookie and customer token | Simulated payment |
+| `GET /api/orders` | Customer or restaurant | Own orders, with status filter and cursor |
+
+Without `DEMO_MODE_ENABLED=true`, the five demo addresses do not exist.
+
+### Database
+
+- Migration `c5d2a8e6f314` adds two indexes to `orders`: `(customer_id, created_at, id)` and
+  `(restaurant_id, created_at, id)`. No table and no data changed. It was applied to the development database.
+- Sessions are in Redis, because they are temporary and Redis removes them by itself.
+
+Measured in a temporary database with 200,000 orders, first page:
+
+| List | Blocks read before | After | Time before | After |
+|---|---|---|---|---|
+| A restaurant | 6,542 | 24 | 28 ms | 0.03 ms |
+| A customer with 733 orders | 671 | 24 | 0.75 ms | 0.03 ms |
+
+A smaller index only for active orders was tested too. The gain was not worth another index.
+
+### Life of a demo session
+
+1. The visitor sends the access code. The attempt is counted per network address, then the code is compared in constant
+   time.
+2. A Lua script in Redis checks both limits (5 at the same time, 20 per hour) and reserves a place. Redis
+   runs a script without interruption, so two visitors cannot take the last place together.
+3. PostgreSQL gets one customer, one restaurant and three riders. If that fails, the place is free again.
+4. Redis stores the session under the SHA-256 hash of a random secret. The secret itself is only in the cookie.
+5. The website keeps the tokens in memory. After a reload, the cookie is enough to get new ones.
+6. The session ends after two hours or with "End demo". The website notices it and deletes all stored answers.
+   Actors and orders stay in PostgreSQL.
+
+### Simulated payment
+
+1. The browser sends only the ID of the order, never an amount.
+2. The server checks the session, the token and the owner, and reads the amount from PostgreSQL.
+3. It builds a payment event with the ID `demo_payment_<order ID>` and signs it.
+4. The existing webhook code receives it and checks everything as usual: signature, amount, duplicates.
+5. The order is read again and returned. It is paid, but still PLACED: only the restaurant can accept it.
+
+Clicking twice sends the same event ID, so the order is paid only once.
+
+### Files, classes and functions
+
+Backend, new:
+
+| File | Name | Purpose |
+|---|---|---|
+| `routes/demo.py` | `start_demo`, `get_demo`, `end_demo`, `list_demo_restaurants`, `simulate_payment` | Addresses and the cookie |
+| `controllers/demo.py` | `DemoSessionController`, `DemoPaymentController` | Translate between HTTP and services |
+| `services/demo_sessions.py` | `DemoSessionService`, `DemoTokens` | Code, limits, actors, tokens |
+| `services/demo_payments.py` | `DemoPaymentService.create_signed_event` | Builds and signs the event |
+| `repositories/demo_sessions.py` | `DemoSessionRepository`, `DemoSession`, `ReservationResult` | Redis |
+| `dependencies/demo.py` | `require_demo_header`, `find_demo_session`, `require_demo_session` | Checks before a request |
+| `schemas/demo.py`, `exceptions/demo.py` | `DemoSessionResponse`, `DemoFullError`, ... | Formats and errors |
+| `core/pagination.py` | `Cursor.encode`, `Cursor.decode` | Position in a list |
+
+Backend, changed: `config.py` (settings and their checks), `main.py`, `dependencies/auth.py` (`require_role` accepts several roles),
+`eval.py` (name of created actors), `repositories/actors.py` (`find_restaurants`), the order files (`list_orders`,
+`OrderListResponse`), `models/order.py` (indexes), `exceptions/`.
+
+Frontend, new, in `frontend/src/`:
+
+| Folder | Name | Purpose |
+|---|---|---|
+| `api/` | `demo.ts`, `orders.ts` | One function per endpoint |
+| `features/session/` | `DemoSessionProvider`, `useDemoSession`, `useActiveDemo` | Holds the session |
+| | `createActor`, `actorKey` | A client and store names for exactly one actor |
+| | `RequireDemo`, `StartDemoForm`, `EndDemoButton`, `DemoTimeLeft`, `useRestaurants` | Start, end, remaining time |
+| `features/orders/` | `useOrders`, `useOrder`, `useCreateOrder`, `useSimulatePayment`, `useUpdateOrderStatus` | Reading and changing orders |
+| | `orderStatus.ts`, `OrderTimeline` | States in words, and as a line with stops |
+| `features/customer/` | `OrderForm`, `readOrderForm`, `OrderHistory`, `OrderPage`, `PaymentPanel` | Customer portal |
+| `features/restaurant/` | `board.ts`, `OrderTicket` | Restaurant portal |
+| `components/`, `hooks/`, `lib/`, `pages/landing/` | `Notice`, `FactList`, `TextField`, `SelectField`, `useNow`, `format.ts`, `uuid.ts`, `DemoPanel` | Shared parts |
+| `test/` | `fakeBackend.ts` | Imitated backend, only for tests |
+
+`CustomerPage` and `RestaurantPage` were foundations and now have their functions.
+
+### Security
+
+- The access code, the signing secrets and the session's secret are not in the website. Everything in its files can be read by
+  every visitor, however well it is hidden.
+- Tokens are not in addresses, not in logs and not in `localStorage`.
+- Hiding a button protects nothing. The backend checks role, owner, payment and status for every request.
+- Each portal has its own client. The names of stored answers contain session, role and actor, so one portal cannot show the
+  data of another.
+- **New rule:** with `APP_ENV=production`, the application refuses to start with `EVAL_API_ENABLED=true`, because that endpoint
+  gives tokens to everybody. In all other environments it works as before.
+
+### Problems and solutions
+
+| Problem | Solution |
+|---|---|
+| Of two payments at the same moment, one answered "not paid". SQLAlchemy returned the order it had read before | The order is removed from its memory first, so it is really read again. A test found this |
+| The browser could show an old state, because a regular question overtook a change | Running questions are cancelled when a change is confirmed |
+| Three deliberate faults were not noticed, because a second protection hid them | Two more tests, one for each protection |
+| Screen readers read "Accept order#000001" as one word | A space, and a check of the names |
+| Docker did not answer at the beginning. The clean-up after Task 11 had left it half stopped | Its remaining processes were ended and it was started again. The data was unchanged |
+
+### Assumptions to confirm
+
+- Amounts are shown in ₹. The backend has no currency.
+- One customer and one restaurant per session are enough.
+- Two hours, five sessions and four seconds are chosen values, not requirements. The first two are settings.
+
+### Test results
+
+| Check | Result |
+|---|---|
+| Backend tests | **918 passed**, 0 failed (840 before this task) |
+| Frontend tests | **122 passed**, 0 failed, in 13 files (60 before) |
+| Types, lint, production build | No errors |
+| 18 deliberate faults in temporary copies | 15 noticed at first, all 18 after adding tests |
+| Complete flow in Chrome | All steps passed |
+| Accessibility with axe, and sideways scrolling, 320 to 1280 pixels | 91 checks, no problems. The flow also works with the keyboard alone |
+| Commands of the README, in zsh and bash | Work |
+
+One earlier backend run, at the same time as a browser and other programs, had 2 timeouts out of 918, in old tests about races.
+Both files passed three times alone, and the complete run passed on a quiet computer.
+
+The flow in Chrome used the production build, the real API, PostgreSQL, Redis and both workers, with a database of its
+own. It went from the start of a session to READY, the event in the outbox, an active dispatch job and "Looking for a rider".
+**No rider took part**, so assignment, pickup and delivery were not seen in the browser. Their display was only checked in the
+frontend tests, with an imitated backend. The run also covered: wrong code, lost answer to an order (one
+order, not two), a second visitor (sees nothing of the first), reload, an outdated screen (409), and the end of a session.
+
+The frontend tests use an imitated backend. They prove the behaviour of the pages, not the connection.
+
+### Remaining limitations
+
+- **Demonstrations are not fully separate.** The dispatch worker searches among all riders who are online nearby, so a
+  rider of one session can be offered an order of another. Reading and changing foreign orders is impossible.
+- Behind a proxy, all visitors may share one network address and one limit of attempts. Trusted proxy addresses must be
+  configured before a public start.
+- After "End demo", a token that was already issued works for at most 15 more minutes.
+- Actors and orders are never deleted. There is no clean-up program.
+- Reloading the page after a lost answer loses the idempotency key. The order list then shows whether the order exists.
+- The portals ask every 4 seconds instead of using the live stream of Task 09.
+- Without a rider portal, an order stops at "Looking for a rider".
+- Only Chrome was used.
+
+### Suggested next task
+
+The rider portal: going online, reporting a position, accepting offers, pickup and delivery. The three riders of each session
+are prepared. Before that, decide whether dispatch should be limited to the riders of the same demonstration.
+
+## Task 13: Demo isolation, rider portal and live tracking
+
+### Objective
+
+A complete delivery in the browser, from the order to the door. For that, three things were missing: demonstrations
+that cannot disturb each other, a portal for the riders, and live tracking for the customer.
+
+### What was found first
+
+- The dispatch worker searched among all riders who were online nearby. All demonstrations are at the same place, so a rider of one
+  judge could get the order of another.
+- The three riders of a session existed, but the website had only their IDs and no tokens.
+- `GET /api/orders` refused riders, so a rider could not see what they carry. Nothing told a rider how much capacity is left.
+- Offers, acceptance, locks, capacity and the live stream already worked. They were reused, not replaced.
+- After "End demo", tokens stayed valid for up to 15 minutes. After a reload, an unanswered order lost its idempotency key.
+- The old demo actors in the development database (one customer, one restaurant, no riders) cannot be assigned to a session. Nobody
+  guessed: they stay ordinary data.
+
+### Architecture
+
+```
+Browser (one demo session)                     FastAPI                              Storage
+FleetProvider: 3 simulated phones
+  rider 1 ─ own token ─ every 5 s ───────────> /api/riders/{id}/location ────────> Redis: positions of THIS demo
+  rider 2 ─ own token ─                                                              tomato:demo-riders:<session>:geo
+  rider 3 ─ own token ─
+Rider portal ── every 2 s ───────────────────> /api/riders/{id}/offers ──────────> PostgreSQL: rider_offers
+             ── accept ──────────────────────> .../offers/{id}/accept ───────────> locks: rider, order, session
+             ── picked up, delivered ────────> /api/orders/{id}/status ──────────> PostgreSQL + history
+
+Restaurant ── READY ──> outbox ──> publisher ──> Redis Stream ──> dispatch worker
+                                                                   │ reads the scope of the order
+                                                                   │ searches only the positions of that scope
+                                                                   └ checks it again in PostgreSQL, makes offers
+
+Customer page ── fetch, token in header ─────> /api/orders/{id}/track  <── Redis Pub/Sub "look again"
+  TrackingConnection <── snapshot, tracking_update, completed ──┘
+  └> TanStack Query ─> progress, payment      └> Leaflet map: only the marker moves
+```
+
+### Demo isolation
+
+- **Scope:** the session is now a row in PostgreSQL (`demo_sessions`). Customers, restaurants, riders and orders have a column
+  `demo_session_id`. Empty means ordinary traffic. An order gets its scope from the row of its customer, never from the request.
+- **Search:** each demonstration has its own set of positions in Redis. This is better than searching everybody and filtering:
+  riders of other demonstrations cannot use up the limited number of candidates.
+- **Three more checks in PostgreSQL:** when candidates are chosen, when offers are made, and when a rider accepts.
+- **End:** the end is written to PostgreSQL. From then on, all tokens of the session get 401, the worker ends open searches
+  (`FAILED`, with the reason in the job), live streams are closed, and the positions are deleted.
+- **Locks:** accepting an offer holds the session with `FOR SHARE`. Several riders can do that at once, but ending the session has
+  to wait for them. So an order is never assigned after the end. This lock is always taken last, to avoid deadlocks.
+- **Ordinary traffic** (evaluator, load test) has empty scopes, the same Redis keys as before, and no additional question for its
+  tokens. Its settings are unchanged: `DISPATCH_OFFER_BATCH_SIZE` is still 1.
+- **Retention:** nothing is deleted automatically. The scope makes a later clean-up program possible.
+
+### Database
+
+Migration `d7e4b91c3a58` adds the table `demo_sessions` and the empty columns with their foreign keys (`RESTRICT`). No existing row is
+changed. **It was not applied to the development database.** Run `uv run alembic upgrade head` before you start the backend.
+
+No new index was needed for the riders. Measured with 100,000 orders, 20,000 of them for one rider:
+
+| Question | Index | Blocks | Time |
+|---|---|---|---|
+| First page of all orders of the rider | `ix_orders_rider_id_created_at` | 8 | 0.05 ms |
+| Active orders, older than all delivered ones | `ix_orders_rider_id_active` | 2 | 0.03 ms |
+| Number of active orders | `ix_orders_rider_id_active` | 4 | 0.09 ms |
+
+### Endpoints
+
+| Endpoint | Change |
+|---|---|
+| `GET /api/riders/{rider_id}` | New: name, capacity, active orders, online, last position. Only for the rider |
+| `GET /api/orders` | Riders can use it too, for the orders assigned to them |
+| `POST`, `GET /api/demo/session` | `riders` with ID, token, name and capacity replaces `rider_ids`. Only our website used it |
+| All others | Same format. Demo tokens are also checked against the session |
+
+### How a position travels
+
+1. The timer of a simulated phone ends. The rider moves up to 167 metres towards the destination.
+2. The website sends the position with the token of this rider. Meanwhile, no second request and no second timer exist.
+3. The backend compares token and address, stores the position in the set of the demonstration, and publishes "rider has moved".
+4. After the answer, the page shows the time of the server as "confirmed". After a failure, the rider stays where they were, the page
+   says why, and the next attempt follows.
+5. The gateway reads the order and the position, and sends one message to the customer who follows it.
+6. The customer's page checks the message and moves the marker.
+
+### How an offer becomes a delivery
+
+1. READY → outbox → publisher → stream → dispatch worker → offers for the nearest riders of the same demonstration.
+2. The portal asks every two seconds. The countdown is `expires_at` minus the estimated time of the server.
+3. "Accept" sends one request. The page shows "Accepting…" and nothing else until the answer is there.
+4. The backend locks the rider and the order, checks everything again, and assigns the order. Everybody else gets 409 with a reason.
+5. After a lost answer, the same request is repeated twice by itself. That is safe, because the same acceptance has the same answer.
+6. **Capacity:** the backend counts the active orders while the rider is locked. Two acceptances at the same moment therefore
+   wait for each other, and the second one sees the first. The page only shows the number of the backend.
+
+### How the live connection works
+
+1. The page opens the stream with the customer's token in a header and receives a snapshot.
+2. Every message contains the complete state. It goes into the store only if it is newer than what is there.
+3. Every message and heartbeat starts a timer of 40 seconds. If it ends, the connection counts as dead.
+4. After a loss: wait 1, 2, 4 ... at most 30 seconds, half of it random, then connect again. After four failures, the page says
+   "Tracking unavailable" but goes on. Meanwhile, it asks every four seconds.
+5. An expired token is replaced at once. A second refusal, 403 and 404 end the attempts.
+6. After `completed`, or when the page is left, everything ends.
+
+### Basic ideas
+
+- **Leaflet:** a library that puts square images of a map side by side and draws markers above them. **React Leaflet** makes components
+  of it. If only the position of a marker changes, the map stays as it is.
+- **Timer:** `setTimeout` runs a function later. `setInterval` repeats it, even if the last run is not finished. That is why the simulation sets
+  the next timer only after the answer. Browsers slow down the timers of hidden tabs, so "every 5 seconds" is never exact.
+- **Stream:** an answer that does not end. It arrives in pieces of any size, so incomplete ones are kept until the rest is there.
+- **Server-Sent Events:** a simple text format for such a stream. An empty line ends each message.
+- **AbortController:** a switch that ends a request and everything that waits for it. Leaving a page uses it, so nothing stays behind.
+- **Exponential backoff and jitter:** wait longer after each failure, with some chance in it. Otherwise all visitors would come back in the
+  same second after a restart.
+- **Heartbeat:** a sign of life without content. Without it, "nothing happens" and "the connection is dead" look the same.
+- **Scope:** a mark that says which group a row belongs to. Every search and every decision compares it.
+- **`useSyncExternalStore`:** connects a component with something outside of React. The component can disappear while the rider goes on.
+- **Code splitting:** the map is a file of its own (164 kB, 48 kB compressed), loaded only when a map is shown.
+
+### Files, classes and functions
+
+Backend, new or changed:
+
+| File | Name | Purpose |
+|---|---|---|
+| `models/demo_session.py`, `models/mixins.py` | `DemoSessionRecord`, `DemoScopeMixin` | The session in PostgreSQL, and the column of its members |
+| `repositories/demo_scopes.py` | `DemoScopeRepository.find_active`, `lock_if_active`, `end` | Is a session still running? |
+| `core/security.py`, `dependencies/auth.py` | `Actor.demo_session_id` | Signed scope in the token, and its check |
+| `repositories/rider_locations.py` | `for_scope`, `remove_all` | Positions of one scope |
+| `services/rider_locations.py` | `get_status`, `RiderStatus` | State of a rider |
+| `repositories/riders.py` | `find_free_capacity`, `find_with_active_orders` | Questions with a scope, and the number of active orders |
+| `services/dispatch.py`, `dispatch_consumer.py` | `SearchPlan`, `end_demo_dispatch`, `_keep_suitable` | Search within a scope, and its end |
+| `services/offer_acceptance.py` | | Compares scopes and locks the session |
+| `services/tracking_gateway.py` | | Positions of the right scope, closes streams of ended sessions |
+| `services/demo_sessions.py`, `services/orders.py` | `list_riders`, `end` | Tokens for riders, scope of new orders |
+| `routes/riders.py`, `controllers/riders.py`, `schemas/riders.py` | `RiderStatusResponse` | New endpoint |
+
+Frontend, new, in `frontend/src/`:
+
+| File | Name | Purpose |
+|---|---|---|
+| `api/riders.ts` | `getRiderStatus`, `sendRiderLocation`, `listRiderOffers`, `acceptRiderOffer` | One function per endpoint |
+| `api/sse.ts` | `createSseParser` | Turns pieces of text into events |
+| `api/serverClock.ts` | `ServerClock` | Estimates the time of the server from its answers |
+| `features/rider/simulation/` | `geo.ts`, `RiderSimulator`, `Fleet`, `FleetProvider`, `useFleet`, `useSimulation` | The simulated phones |
+| `features/rider/` | `useRiderStatus`, `useRiderOffers`, `useAcceptOffer`, `useRefreshRider` | Reading and accepting |
+| | `RiderPage`, `RiderSelector`, `OffersPanel`, `DeliveriesPanel`, `LocationPanel` | The portal |
+| `features/tracking/` | `readTrackingEvent`, `TrackingConnection`, `retryDelayMs` | Check of messages, connection |
+| | `useOrderTracking`, `useLiveOrder`, `TrackingPanel` | Connects them with the order page |
+| `components/map/` | `LiveMap`, `MapPanel`, `formatLocation` | Map, loading and failures, the same as text |
+| `features/orders/pendingOrder.ts` | `readPendingOrder`, `savePendingOrder`, `forgetPendingOrder(s)` | An unanswered order survives a reload |
+| `features/AppProviders.tsx` | `AppProviders` | Session and riders for the whole website |
+
+Changed: `actor.ts` (one identity for each rider, `getAccessToken`), `DemoSessionProvider`, `useOrders.ts`, `OrderPage`, `OrderForm`,
+`readConfig.ts`, `portals.ts`, `vite.config.ts`, `test/fakeBackend.ts`.
+
+### Security
+
+- Each rider has a token of their own. The backend compares it with the rider in the address, so a mix-up is refused.
+- Tokens are only in memory and only in headers. The entry of an unfinished order in `sessionStorage` contains the order and its key, no
+  token. It belongs to one session and disappears with the first clear answer.
+- Everything that arrives through the stream is checked before it reaches the map.
+- The map server sees the network address of the visitor and the visible area, but no name and no address of a customer.
+
+### Problems and solutions
+
+| Problem | Solution |
+|---|---|
+| Behind the proxy of Vite, a broken backend left the browser's stream open and silent. The page noticed it only after 40 s | The timer worked as planned. In addition, the proxy now closes the connection, as Nginx does. Then the page notices it at once |
+| Rounding put a position at the northern limit a little beyond what the backend accepts | The limit is a little lower. A test found this |
+| The marker of a rider at the restaurant was hidden behind the restaurant | Riders are drawn on top |
+| "You did not get the order" did not say which one, and the message of an earlier order could be confused with it | It names the order |
+| Screen readers read "Acceptorder" as one word | A space. The tests look for the exact name |
+| A slow answer to an ordinary question could undo a newer live message | The newer time wins, whichever arrives last |
+
+### Assumptions to confirm
+
+- Positions of riders end with the demonstration, and an order that nobody has accepted then gets the search status `FAILED`.
+- An order that was accepted before the end stays as it is. Nobody can continue it, because all tokens are refused.
+- 120 km/h, a two-second question for offers and 40 seconds of silence are chosen values. The speed is a setting.
+- `rider_ids` could be replaced, because only our own website used it. The addresses for evaluators are unchanged.
+
+### Test results
+
+| Check | Result |
+|---|---|
+| Backend tests, with migrations | **949 passed**, 0 failed (918 before this task) |
+| Frontend tests | **206 passed**, 0 failed, in 22 files (122 before) |
+| Types, lint, format, production build | No errors |
+| 9 deliberate faults in the frontend | 6 noticed at first, all 9 after adding tests |
+| Load test `smoke` and both demo scripts, as ordinary traffic | 18 of 18 orders delivered, no violated rule. Both scripts ran to their end |
+| Accessibility with axe, three pages, and sideways scrolling, 320 to 1280 pixels | No problems |
+
+An early backend run had 3 failures in tests about time. They passed when repeated, and all later complete runs passed. The likely
+reason is a computer that had just been asleep, but this was not proven.
+
+**In a real browser** (Chromium without a window), with the production build of the website, the real API, publisher and dispatch worker,
+PostgreSQL and Redis. Database, Redis prefix and ports were its own and are deleted again:
+
+| Flow | Result |
+|---|---|
+| Complete delivery, 19 steps | Passed, twice. The customer saw 21 and 24 positions through one single stream. In that time, there was 1 ordinary question about the order |
+| Three separate browsers accept the same offer at the same moment, 5 rounds | Always exactly 1 winner and 2 clear refusals |
+| Capacity | With 3 orders, a rider gets no fourth offer. After a delivery, offers arrive again |
+| Two demonstrations at the same place, six riders online | Nobody saw an order of the other. 10 direct attempts past the website: all refused with 403 or 404, and the order list did not contain the foreign order. After the end: 401 |
+| Network between website and API cut | "Reconnecting", last known position, "Tracking unavailable", then live again with the new state. The same with a silent connection, noticed after 40.2 s |
+| Rider pauses | Online 52 s after the last position, offline at 60.2 s. Both pages said so after 62.5 s |
+| Answer to an order lost, then reload | One order, the same key, entry deleted |
+
+The frontend tests are something else: they use an imitated backend and an imitated browser. The tests of `TrackingConnection` use a real
+HTTP server.
+
+### Remaining limitations
+
+- The simulation lives in one browser tab. A hidden tab is slowed down, a closed one stops it. Two open tabs would send for the same rider.
+- An unfinished order survives a reload, but not a closed tab.
+- Every request with a demo token asks PostgreSQL for the session. That is fine for a few judges, and ordinary tokens do not need it.
+- The images of the map need the internet, and the free server is only for little traffic.
+- Behind a proxy, all visitors may share one limit of attempts. Trusted proxy addresses must be configured before a public start.
+- There is no clean-up program for old demonstrations.
+- Only Chromium was used. There is no automatic browser test in the project: the scripts for the flows above were temporary.
+
+### Suggested next task
+
+The Dispatch Control Center: a map with all riders and orders, open searches, offers and failures, with real numbers from the backend.
+It needs an access of its own, because it sees everything. After that, the deployment with the points from "Before a public start" in the README.
+
+## Task 14: Dispatch Control Center and monitoring
+
+### Objective
+
+One place that shows what the system is doing: the riders, the orders, every step of the search for a rider, and whether the background
+programs are alive. All numbers are real, every demonstration sees only itself, and watching must not slow down the dispatch.
+
+### What was found first
+
+- **"Task 13 is not visible"** had three causes, none of them in the pages. The migration of Task 13 was missing in the development database, the
+  three `DEMO_...` lines in `.env` were commented out, and the two workers were not running. The migration was applied after the owner of the
+  project had agreed. All existing rows are unchanged. The lines in `.env` are private settings, so they were not touched.
+- `/health` asked PostgreSQL and Redis. Nobody could say whether the publisher and the dispatch worker were running.
+- The control center had a sidebar and pages that only said "planned".
+- Everything needed for a timeline was already stored: status history, payments, events, jobs and offers. So there is no new table and **no new
+  migration**.
+
+### Architecture
+
+```
+Browser                              FastAPI                                          Sources
+/operations/...  (React)
+  Page -> hook -> TanStack Query
+       -> API service
+          │ cookie of the demo       /api/demo/operations/*
+          ├────────────────────────> require_demo_session   (whose session is it?)
+          │                          OperationsService       ─ own orders, offers, ... ─> PostgreSQL
+          │                                                  ─ own positions ───────────> Redis
+          │                          SystemMonitor           ─ are the workers alive? ──> Redis: heartbeats
+          │ cookie of an operator    /api/operations/system
+          └────────────────────────> require_operator       (is it an operator?)
+                                     SystemMonitor           ─ outbox, jobs, offers ────> PostgreSQL
+                                       one answer for        ─ length, lag, pending ────> Redis Stream
+                                       everybody, 5 s
+
+Outbox publisher ─┐ WorkerHeartbeat: a small task beside the work
+Dispatch worker  ─┴──── every 5 s ─────────────────────────────────────────────────────> Redis: heartbeats, deleted after 20 s
+```
+
+### Basic ideas
+
+- **Authentication, authorization, scope.** Imagine a hotel. At the entrance you show who you are: *authentication*. Your key opens certain
+  doors: *authorization*. And behind the door is your own room, not the one of another guest: *scope*. Here, the cookie shows who you are, the kind of
+  the cookie decides between "visitor" and "operator", and the ID of the session in every query is the room.
+- **Aggregation query.** A question whose answer is a sum: "how many orders are READY?". PostgreSQL counts, and only the numbers travel. Reading all orders and
+  counting them in Python would send thousands of rows for six numbers.
+- **Index.** Like the index of a book: it leads to the right rows without reading all of them. All questions of the control center start with the restaurant of
+  the session, and an index for the orders of a restaurant already existed.
+- **Heartbeat and TTL.** A mountaineer calls every hour. If no call comes for a long time, something is wrong, even though nobody can say what. The workers call
+  every 5 seconds. Redis forgets a call after 20 seconds (*time to live*), so an old one can never look like a new one.
+- **Liveness and readiness.** Liveness: "is the shop's light on?" Readiness: "can I buy something?" A worker that runs but has no database is alive and not ready.
+- **Process and instance.** "Dispatch worker" is a job description. Each running program is one employee with a number of their own. If one goes home, the
+  job is still done as long as another one works.
+- **Stalled worker.** It still calls, but its work makes no progress. So every report contains the time of the last successful round. A loop
+  that has finished no round for two minutes longer than its planned pause is reported as "No progress".
+- **Outbox, stream, lag, pending, jobs.** A post office helps: the *outbox* holds letters that have not left the house. The *length* of the stream is the number of all
+  letters in the archive of the post office, delivered ones too. *Lag* counts letters that no postman has taken yet. *Pending* counts letters that a postman carries but has not
+  confirmed. *Jobs* are searches for a rider that go on after the letter has arrived.
+- **Throughput and latency.** Throughput: how many customers a bakery serves per hour. Latency: how long one customer waits. Both can change separately.
+- **Percentile.** Sort all durations. p95 is the value that 95 of 100 do not exceed. The average hides slow requests, p95 and p99 show them. With
+  only a handful of values, a percentile says nothing, so your own orders show the shortest, the median and the longest.
+- **Polling and SSE.** Polling: you call the shop every 5 minutes and ask whether the parcel is there. SSE: the shop calls you. The second one is faster, but
+  somebody has to keep the line open and think of every event. The customer's map uses SSE. For sums of many things, asking is simpler and good enough.
+- **Stale.** Data that is older than it should be. Old numbers are still useful if the page says that they are old, and dangerous if it does not.
+
+### The two kinds of access
+
+| | Visitor | Operator |
+|---|---|---|
+| Proof | Cookie of the demo session, from Task 12 | Own code, then an own cookie with a signature that expires after 30 minutes |
+| Addresses | `/api/demo/operations/*` | `/api/operations/*` |
+| Sees | Only the own session | Queues and workers of the whole system, without names, addresses and order IDs |
+
+- No address, parameter or header can name a session. The server finds it through the cookie.
+- The check belongs to the whole group of addresses (`demo_router`), not to each one. A new address cannot forget it.
+- The tokens of customers, restaurants and riders open nothing here. They would be easy to use by mistake: everybody in a demonstration has some.
+- The proof of an operator needs neither PostgreSQL nor Redis. So they can still look when one of them is down. The signature contains a key made from the operator
+  code, so a new code ends all old proofs.
+- Every answer for visitors names its session in the header `X-Demo-Session`. All tabs of a browser share one cookie. Without the header, a tab with the old
+  demonstration would have shown numbers of a new one, started in another tab.
+
+### New endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/demo/operations/overview` | The important numbers, all from the same moment |
+| `GET /api/demo/operations/riders` | Riders with position, presence, places and open offers |
+| `GET /api/demo/operations/orders` | Orders with filters and pages |
+| `GET /api/demo/operations/orders/{order_id}` | The whole way of one order |
+| `GET /api/demo/operations/activity` | The timeline |
+| `GET /api/demo/operations/metrics` | How long the steps of the own orders took |
+| `GET /api/demo/operations/workers` | Are the workers alive? |
+| `POST`, `DELETE /api/operations/session` | Sign in and out as an operator |
+| `GET /api/operations/system` | All queues and worker processes |
+
+Everything that existed before has the same address and the same format.
+
+### How a heartbeat travels
+
+1. A loop of a worker finishes a round. It calls `succeeded("publisher")`. After an error, it calls `failed(...)` with a short fixed text. Both only change a number in memory.
+2. Every 5 seconds, a separate task sums this up and writes it to Redis, together with "I was here" in a list that remembers the last day.
+3. Redis deletes the report after 20 seconds if no newer one comes. The entry in the list stays. So "silent since 12:03" and "never seen" are two different things.
+4. If the program is stopped properly, the last report says goodbye. After a crash there is none.
+5. The API reads the list and the reports and decides: Running, Running with errors, Stopped, No heartbeat, Not seen today. If Redis does not answer: Unknown.
+
+If sending fails, the worker writes one line into the log and goes on. The work never waits for its own observation.
+
+### How the numbers are measured
+
+- **Live:** the overview first asks Redis for the positions. Then it asks PostgreSQL in a read-only transaction that sees one single moment (`REPEATABLE READ`), so the
+  numbers fit together. A database transaction is never kept open while waiting for Redis.
+- **Timeline:** eleven kinds of records are read from the existing tables with one `UNION ALL`. Each order's steps stay in their real order, even if two happened in the same millisecond. If a time was never
+  stored (cancelled offers), the page says so instead of inventing one.
+- **Pages:** a bookmark (`cursor`) says "continue after this entry". With page numbers, new entries would push old ones onto the next page, and they would appear twice.
+- **Whole system:** one answer for everybody, reused for 5 seconds. A hundred operators cause no more questions than one.
+- **Historical:** `load_testing/website.py` copies the results of Task 10 and 11 into the website. A test fails if the copy differs from the source.
+
+**What PostgreSQL does for each page.** `EXPLAIN (ANALYZE, BUFFERS)` of the real queries, in the database of the load test with 50,291 orders and 251,355 entries
+in the status history. A *block* is a piece of 8 KB that PostgreSQL looks at. All of them were already in memory, and each query ran five times; the
+fastest run counts:
+
+| Page | Queries | Demonstration with 10 orders | With 610 orders | Starts from |
+|---|---|---|---|---|
+| Overview | 5 | 0.09 ms, 93 blocks | 1.49 ms, 3,755 blocks | Orders of the restaurant, orders of a rider, open offers |
+| Riders | 3 | 0.03 ms, 11 blocks | 0.02 ms, 11 blocks | Orders of a rider, open offers |
+| Orders, 50 per page | 1 | 0.01 ms, 14 blocks | 0.02 ms, 43 blocks | Orders of the restaurant, newest first |
+| One order | 5 | 0.03 ms, 19 blocks | 0.03 ms, 19 blocks | The ID of the order |
+| Timeline | 1 | 0.24 ms, 465 blocks | 8.31 ms, 20,179 blocks | Orders of the restaurant, then everything about each order |
+| Durations | 2 | 0.14 ms, 255 blocks | 1.93 ms, 4,527 blocks | The same |
+| Whole system, for operators | 5 | 0.03 ms, 4 blocks | 0.03 ms, 4 blocks | Partial indexes that contain only unfinished events, jobs and offers |
+
+- No query reads a whole table, except the table of rejected messages, which was empty. All indexes existed before, so none was added.
+- A *partial* index contains only some rows, here only the open ones. So the question "how many events are waiting?" stays cheap, however many
+  finished events there are.
+- The timeline is the most expensive question. That is why it covers at most 500 orders.
+
+### The website
+
+```
+OperationsOverviewPage, FleetMapPage, ...     what is shown
+  useOverview(), useFleetState(), ...         when to ask: every 5, 10 or 15 seconds
+    TanStack Query                            remembers answers, prevents double questions
+      api/operations.ts                       how to ask, and whether the answer belongs to this session
+```
+
+- The key of every answer contains the ID of the session. When the session changes, the old answers are deleted and the pages start anew.
+- Without an answer there is an explanation and never a zero. Old numbers stay visible under the title "This is out of date".
+- The map is the one of Task 13. New are the number at a rider, a dashed ring for an open offer, and selecting a point. The list below it contains the same, for the keyboard and for screen readers.
+- The page "Demo scenarios" says honestly that they cannot be started yet. That is Task 15.
+
+### Files, classes and functions
+
+Backend:
+
+| File | Contains | Purpose |
+|---|---|---|
+| `services/worker_heartbeat.py` | `WorkerHeartbeat`: `succeeded`, `failed`, `reporting`, `describe` | Runs inside the workers and reports |
+| `repositories/worker_heartbeats.py` | `WorkerHeartbeatRepository`: `save`, `load`; `HeartbeatReport`, `WorkerType` | Stores and reads the reports |
+| `services/system_monitor.py` | `SystemMonitor`: `read_workers`, `read_queues`; `judge_instance`, `judge_group`, `WorkerState` | Judges the workers, reads the queues, shares the answers |
+| `repositories/system_metrics.py` | `SystemMetricsRepository.read` | Outbox, jobs and offers of the whole system |
+| `repositories/redis_streams.py` | New: `DispatchStreamMonitor.read` | Length, lag and unconfirmed messages |
+| `services/operations.py` | `OperationsService`, `summarize_timing` | Rules for what a visitor sees |
+| `repositories/operations.py` | `OperationsRepository`: `count_orders`, `count_pipeline`, `find_order`, `list_times`, `list_activity` | Queries, always for one session |
+| `services/operator_access.py` | `OperatorAccessService.sign_in` | Limits attempts, compares the code, issues the proof |
+| `repositories/attempts.py` | `AttemptRepository.count` | Counts attempts. Moved out of the demo sessions, because two places need it |
+| `core/security.py` | New: `create_operator_token`, `is_operator_token`, `hash_text` | Signs and checks the proof |
+| `core/pagination.py` | New: `encode_bookmark`, `decode_bookmark`, `decode_moment` | Bookmarks for the timeline |
+| `db/postgres.py` | New: `read_only_transaction`, `is_postgres_outage` | One moment for several questions, and "server down" apart from a mistake in our code |
+| `routes/`, `controllers/`, `schemas/`, `dependencies/`, `exceptions/operations.py` | | The usual layers. `dependencies/caching.py` forbids storing answers |
+| `workers/outbox_publisher.py`, `workers/dispatch_worker.py` | Changed | Each loop reports its rounds. The work itself is the same |
+| `load_testing/website.py` | | Copies the test results into the website |
+
+Website, in `frontend/src/`:
+
+| File | Purpose |
+|---|---|
+| `api/operations.ts`, `types/operations.ts` | All requests, and the format of the answers |
+| `features/operations/useOperations.ts` | `useOverview`, `useFleetState`, `useOperationsOrders`, `useOrderTrace`, `useActivity`, `useDispatchTimings`, `useWorkers`; `useFreshness` (how old is it?), `useCursorPages` (leafing) |
+| `features/operations/useOperator.ts` | `useSystemState`, `useOperatorSignIn`, `useOperatorSignOut` |
+| `features/operations/parts.tsx` | `OperationsPage`, `FreshnessBar`, `Answer`, `StatTile`, `StatGrid`, `CapacityMeter`, `Pager` |
+| `OperationsOverviewPage`, `FleetMapPage`, `OperationsOrdersPage`, `OperationsOrderPage`, `OperationsRidersPage`, `ActivityPage`, `PerformancePage`, `ScenariosPage` | One file for each page |
+| `fleetPoints.ts`, `Pipeline.tsx`, `ActivityList.tsx`, `DemoPerformance.tsx`, `BenchmarkPanel.tsx`, `PercentileTable.tsx`, `OperatorPanel.tsx` | Parts of the pages |
+| `operationsTexts.ts`, `filters.ts`, `sections.ts`, `durationAxis.ts` | Names, filters, sidebar, and the scale of the picture |
+| `features/health/SystemStatusPanel.tsx` | Changed: shows the real state of both workers during a demonstration |
+
+### Security
+
+- Nothing global through a demo address. The state of the workers is the only shared information, and it says nothing about anybody.
+- The operator code is compared in constant time. At most 5 attempts in 10 minutes for each address. If Redis cannot count them, nobody gets in.
+- The code must have 16 characters and differ from the demo code. Otherwise the backend does not start.
+- Reports of the workers contain only fixed texts such as "Redis unavailable", never the message of an error, which could contain an address or data.
+- Neither codes nor tokens are in the browser storage, in an address or in a log.
+
+### Problems and solutions
+
+| Problem | Solution |
+|---|---|
+| Two tabs share one cookie. The tab with the old session would have shown numbers of the new one | Every answer names its session. A page that expects another one shows "Another demo session was started in this browser" |
+| Without Redis, the overview was planned to show "Unavailable" for riders and real orders. The test with a real outage showed something else: the way from the cookie to the session is in Redis, so all addresses for visitors answer 503 | The page keeps the last numbers and says that they are old. That is honest. Operators still see the half that works. The documents describe what really happens |
+| "Service temporarily unavailable, please try again You see the last known state." Two texts ran together | Two separate sentences. Only a screenshot showed it |
+| The first text about dispatch said that a rider is never asked twice | Reading the code showed: riders who were not asked come first, but others can be asked again after a pause. The text was corrected |
+| 5.98 orders per second were rounded to 6, which was exactly the planned number | Two decimals. A result must not look better than it was |
+| A new test was wrong and failed all the time. So a check with deliberate faults seemed to work, although two faults had not been noticed | The test was corrected, one gap was closed, and one superfluous protection was removed |
+| Heartbeats of a load test stayed in its Redis | The harness now deletes them too |
+
+### Assumptions to confirm
+
+- A worker is silent after 20 seconds, and a loop is stuck after two minutes without a round. Both are chosen values. The first is a setting.
+- Visitors may see whether the workers run. It helps to explain why an order is waiting.
+- One code for all operators is enough for a demonstration. A company would use accounts.
+
+### Test results
+
+| Check | Result |
+|---|---|
+| Backend tests, with migrations | **1,095 passed**, 0 failed (949 before this task) |
+| Frontend tests | **261 passed**, 0 failed, in 25 files (206 in 22 before) |
+| Types, lint, format, production build | No errors |
+| 10 deliberate faults in the frontend | 8 noticed at first, all 10 in the end |
+| Accessibility with axe, eight pages, and sideways scrolling, 320 to 1280 pixels | No problems |
+
+**In a real browser** (Chromium without a window), with the production build of the website, the real API, publisher and dispatch worker,
+PostgreSQL and Redis. Databases, Redis and ports were its own and are deleted again:
+
+| Flow | Result |
+|---|---|
+| 1. Three riders come online | 0 of 3 at first, then 1, 2 and 3, each within 4.6 to 4.9 s. The map shows the same positions as the API of the riders |
+| 2. A paid order becomes READY | 1 order awaits a rider, 3 open offers, and ten real records in the timeline, in the right order |
+| 3. One rider accepts | The page shows the winner, two cancelled offers, and 1 of 9 places taken |
+| 4. The order is delivered | 1 delivered, 9 places free. The page of the order stops asking. Flows 1 to 4 needed 39 questions in 46 s |
+| 5. Two demonstrations at once | Neither sees the other. A foreign order: 404, also with its session named in a header or with a token of the other demonstration. Without a cookie: 401 everywhere, even with the token of a customer, restaurant or rider |
+| 5. A new demonstration in a second tab | The first tab never mixes the numbers. It says that another demonstration was started |
+| 5. Operator | A wrong code and the code of the demo are refused. The right one opens the queues, only in this browser. The sixth attempt within ten minutes is blocked |
+| 6. The dispatch worker is killed | "No heartbeat" after 19.4 s. Everything else stays up, and the order waits. After the restart, it has 3 offers within 4.8 s |
+| 6. The publisher is stopped properly | "Stopped" after 9.6 s. The event waits in the outbox and is sent after the restart |
+| 7. Redis stopped | "This is out of date" after 4.9 s, workers "Unknown". The operator still sees outbox and jobs, and `null` for the stream. After the start, the page works again after 0.4 s, and the workers are "Running" after 12.5 s |
+| 7. PostgreSQL stopped | "This is out of date" after 2.8 s. The operator still sees the stream, and "Running with errors" at the workers. After the start, everything runs within 12.4 s. No program had to be restarted |
+| Task 13 again | The complete delivery with 19 steps passed. Three browsers accepted the same offer at the same moment, five times: always exactly one winner |
+
+**What does watching cost?** The same load test ran six times, one after the other, on the same computer: the code from before this task, the
+new code while nobody watches, and the new code with ten open control centers of five demonstrations and one operator (about 9 questions per
+second). The order was A B C C B A, so that a computer that slowly gets warmer would harm all three equally. Profile `peak`: 3 orders per second, 500
+riders, 100 live streams, 40 seconds after a warm-up of 15. First the average, then the two single runs:
+
+| | Before this task | Nobody watches | Ten people watch |
+|---|---|---|---|
+| Place an order, p95 | 14.7 ms (13.1 / 16.3) | 15.5 ms (13.7 / 17.3) | 14.1 ms (14.5 / 13.7) |
+| Accept an offer, p95 | 26.0 ms (25.2 / 26.8) | 25.8 ms (24.7 / 26.8) | 24.0 ms (24.2 / 23.8) |
+| Report a location, p95 | 2.8 ms (2.9 / 2.6) | 2.5 ms (2.5 / 2.4) | 2.5 ms (2.4 / 2.5) |
+| Read an order, p95 | 5.8 ms (5.9 / 5.7) | 5.3 ms (5.3 / 5.3) | 6.7 ms (7.0 / 6.4) |
+| READY to first offer, p95 | 242 ms (241 / 243) | 239 ms (242 / 235) | 233 ms (229 / 238) |
+| Processor: API (100 % is one core) | 36.2 % (33.2 / 39.3) | 33.5 % (34.5 / 32.4) | 33.0 % (33.7 / 32.2) |
+| Processor: publisher | 1.8 % (1.7 / 1.9) | 1.8 % (1.8 / 1.8) | 1.6 % (1.6 / 1.6) |
+| Processor: dispatch worker | 4.0 % (3.8 / 4.3) | 4.4 % (4.3 / 4.6) | 3.8 % (4.1 / 3.6) |
+| Processor: PostgreSQL | 6.5 % (7.0 / 6.0) | 7.8 % (6.7 / 9.0) | 8.6 % (9.4 / 7.7) |
+| Memory: PostgreSQL | 249 MiB (247 / 251) | 249 MiB (249 / 249) | 277 MiB (276 / 278) |
+| Memory: API | 78 MiB (75 / 81) | 81 MiB (82 / 81) | 88 MiB (88 / 87) |
+| Redis commands per second | 698 (703 / 694) | 715 (707 / 723) | 733 (740 / 726) |
+| Delivered orders, all of them | 415 of 415 | 432 of 432 | 416 of 416 |
+| Failed requests, broken rules | 0 | 0 | 0 |
+
+- Dispatch did not become slower. Most differences are as large as those between two runs of the same version.
+- Three things were higher in both runs with watchers: the memory of PostgreSQL (+28 MiB) and of the API (+7 to 10 MiB), and the p95 of reading an
+  order (about +1 ms). PostgreSQL needed about 2 percentage points more of one processor core.
+- The questions of the watchers themselves: 1,738 answered, 0 failed. Half of them within 11 to 24 ms, 95 % within 42 ms, although each browser asks four of them at
+  once. An answer has 0.5 to 2.2 KB.
+- Limits: two short runs on one laptop can only show large effects. p99 is not in the table, because one run has only 101 to 144
+  new orders, so p99 would be nothing but the second slowest one.
+
+### Remaining limitations
+
+- During an outage of Redis, visitors see only the last known numbers, and nobody can sign in as an operator. Who is already signed in stays signed in.
+- There is no history of the numbers and no alarm. A silent worker is visible, but nobody is woken up.
+- The numbers are up to 5 seconds old, the state of the workers up to 15 (question every 10 seconds, answer reused for 5).
+- The timeline covers the newest 500 orders of a session, the map 50 open ones.
+- The browser console shows a red line "401" when the page Performance is opened without being signed in as an operator. That is the normal answer to "is somebody signed in?".
+- The tests in the browser were temporary scripts with Chromium. They are not part of the project.
+
+### Suggested next task
+
+Task 15: the scenarios. A visitor starts one with a click, for example "three riders want the same order" or "the restaurant is far away", and watches it in the control center.
+After that, the deployment with the points from "Before a public start" in the README.
+
+## Task 15: Interactive demonstrations
+
+### Objective
+
+A judge has a few minutes and no patience for four terminals. The page **Demo scenarios** plays seven situations at the push of a button.
+Each one uses the real backend and proves its result with answers of the real backend. Nothing is simulated except the phones of the actors.
+
+### What was found first
+
+- The page `/operations/scenarios` existed, but only said "planned".
+- Everything a scenario needs was already there: the ordinary API, the demo session with one customer, one restaurant and three riders, the
+  simulated phones of Task 13, and the records of the control center of Task 14. So there is **no new endpoint, no new table and no migration**.
+- The tests of the website used a simulated backend. No test had ever used a real browser together with the real system. That is new here.
+- With `DISPATCH_OFFER_BATCH_SIZE=1`, the default of the backend, three riders are never asked at the same moment. "Three Riders, One Order"
+  needs 3 and says so if the setting is different. The default was not changed, because an evaluator may rely on it.
+
+### Architecture
+
+```text
+ click on "Start"
+      |
+      v
+ ScenarioRunner        plays one scenario: step by step, with a time limit for each step and for the whole run
+      |  creates
+      v
+ ScenarioRun           the toolbox of a step: clients of the actors, check(), until(), expectRefusal(), sleep()
+      |  uses
+      +--> clients of customer, restaurant and riders --> ordinary API (/api/orders, /api/riders, /api/demo/...)
+      |          each with the token of its own actor        |
+      |                                                      v
+      +--> the simulated phones of the rider portal     PostgreSQL, Redis, publisher, dispatch worker
+      |                                                      |
+      +<-- answers: every check compares one of them --------+
+      |
+      v
+ RunState (a new object for every change) --> RunPanel, StepList, RunBanner
+```
+
+The seven scenarios are data and not programs: a name, a time limit, preconditions and a list of steps. One runner plays all of them. A new
+scenario needs one new file in `definitions/` and one line in `scenarios.ts`.
+
+### Basic ideas
+
+- **Orchestration.** Somebody has to say who does what and when. Like the conductor of an orchestra, the runner makes no music of its own. The
+  portals could do every step by hand, and the same requests would be sent.
+- **State machine.** A step is always in exactly one state, and only a few changes are allowed: `PENDING` to `RUNNING`, and from there to
+  `SUCCEEDED`, `FAILED` or `CANCELLED`. Like a traffic light, it can never be red and green at once.
+- **Assertion.** A sentence that must be true, for example "exactly one offer was accepted", together with the answer that proves it. A step
+  without a single check fails, because it would prove nothing.
+- **Emergency stop.** A run can end in many ways: a wrong check, a time limit, the cancel button, the end of the demo. All of them press the same
+  button, an `AbortController`. Every request and every pause is connected to it, like machines in a hall to one emergency stop.
+- **Race condition.** Two things happen at the same moment, and the result depends on who is faster. Two people see the last free seat, and both
+  sit down. "Three Riders" creates exactly this situation. `Promise.allSettled` sends the three requests together and waits for all answers, also
+  for the refusals.
+- **Idempotency.** Doing it twice is like doing it once, as with the button of a lift. "Duplicate Order Protection" sends the same order five times
+  at the same moment and counts the orders in the database afterwards.
+- **Web Locks.** A tool of the browser: like the key of a meeting room, only one tab can have it. If a tab crashes, the browser takes the key back
+  by itself. A note in `localStorage` could not do that and would say "somebody is in there" for ever.
+- **Flight recorder.** The part of Axios that sends a request (the adapter) is wrapped, so the page can show the real status and duration of every
+  answer. Tokens and contents are never written down.
+- **Lease.** A worker reserves a job for 30 seconds. If something goes wrong right after that, another worker continues when the time is over. This is
+  why a step that waits for offers may take 45 seconds and not 30 (see "Problems and solutions").
+
+### The seven scenarios
+
+| Scenario | What the checks prove |
+|---|---|
+| Complete Delivery Journey (16 steps) | Order, payment, kitchen, outbox, stream, offers, acceptance, ride, delivery. At the end, the history in the database must have every step exactly once |
+| Three Riders, One Order (9) | All three requests were on their way before the first answer arrived. One HTTP 200, two HTTP 409, one accepted offer, one rider. The losers are refused again |
+| Offer Expiration and Retry (9) | The backend closes the offer after 30 real seconds. The next offer comes from the worker and not from the page |
+| Offline Rider Detection (8) | After 60 real seconds without a location, the backend says "offline". The next order is not offered to this rider. One location brings the rider back |
+| Rider Capacity Enforcement (10) | Three orders fill a rider. The fourth is offered to others only. After one delivery, the rider is asked again |
+| Duplicate Order Protection (6) | Same key and content: one order. Five copies at once: one order. Same key with other content: HTTP 409 |
+| Nearby Rider Selection (6) | The radius comes from the server. The rider outside of it is online and still not asked |
+
+"Finish the open orders" is a helper and no scenario. After a cancelled run, it delivers what was left over, through the same API.
+
+### Safety
+
+- **No new power.** A scenario can do nothing that the visitor could not do by hand. The backend checks every single request as before.
+- **One run at a time**, checked by the runner for one tab and by Web Locks for all tabs. This keeps honest visitors out of trouble. It does not stop
+  an attacker, and it need not: isolation is checked by the backend.
+- **Bounded.** Every step has a time limit, and so has every run (60 to 240 seconds). Only reading is repeated, never writing.
+- **The end of the demo ends the run**, also if the demo was ended in another tab.
+- **Cancelling does not pretend.** It stops further steps. What is stored stays stored, and the page says so.
+- **No controls for failures.** Nobody can stop Redis or a worker from the website. These tests ran on an isolated copy, and the page shows their
+  stored results with the label "Historical result".
+
+### Files, classes and functions
+
+In `frontend/src/features/scenarios/`:
+
+| File | Contents |
+|---|---|
+| `scenario.ts` | The words of this feature: `ScenarioDefinition`, `ScenarioStep`, `Check`, `RunState`. `currentStep` and `wasBlocked` read a run |
+| `ScenarioRunner.ts` | `start`, `cancel`, `stop`, `markSeen`, `getState`, `subscribe`. Plays the steps, enforces the time limits and writes down the end |
+| `ScenarioRun.ts` | The toolbox. `check` writes down a statement and ends the run if it is wrong. `expectRefusal` wants a certain HTTP status. `until` asks again until the answer fits. `openArea` reads the rules of the server, `release` gives the riders back |
+| `preconditions.ts` | What must be true at the start. The cards and the first step use the same list |
+| `blocks.ts` | Pieces that several scenarios need: `bringRiders`, `prepareReadyOrder`, `waitForOffers`, `acceptAs`, `checkAssignment`, `rideTo`, `deliver` |
+| `definitions/*.ts` | The seven scenarios and the helper |
+| `recordCalls.ts` | The flight recorder: `recordCalls`, `addCall` |
+| `runLock.ts` | `withRunLock`, `isRunningInAnotherTab` |
+| `runNote.ts` | A note in `sessionStorage`, so the page can explain a run that a reload has interrupted |
+| `ScenarioProvider.tsx`, `ScenarioContext.ts` | One runner for the whole website. So a run goes on while the visitor looks at other pages |
+| `ScenariosPage.tsx`, `ScenarioCard.tsx`, `RunPanel.tsx`, `StepList.tsx`, `RunBanner.tsx` | What the visitor sees |
+| `reliability.json`, `reliability.ts`, `ReliabilityEvidence.tsx` | The stored results of the failure tests. The file is generated from the report, never typed |
+
+Outside of it:
+
+| File | Contents |
+|---|---|
+| `load_testing/stack.py` | `run_stack` starts the whole system on ports of its own. `create_control_server` lets the browser tests read a record of PostgreSQL and stop a program. It listens on 127.0.0.1 only and is not part of the application |
+| `load_testing/website.py` | `create_failure_extract` and `render_failure_extract` generate `reliability.json` |
+| `frontend/e2e/` | The browser tests with Playwright |
+| `features/operations/OperatorPanel.tsx` | Changed: it asks the server only after a click. Before, every visitor asked for numbers that are for operators, and every answer was a refusal |
+
+### Problems and solutions
+
+| Problem | Solution |
+|---|---|
+| Two browser tests failed when the computer was overloaded. The log of the worker showed the cause: one answer of PostgreSQL took too long right after the job was reserved, so the order waited until the reservation ended after 30 seconds. That is correct, but the scenario gave up after 30 seconds | Steps that wait for offers may now take 45 seconds. Making the recovery itself faster belongs to Task 16 |
+| The list "What the backend has recorded" said "Nothing yet" after a scenario that was over in two seconds, because the page only asks every five seconds | It also asks when an order appears and when the run ends |
+| The page **Performance** caused two red messages in the console of every visitor: the server refused the numbers that are for operators | The part for operators is closed at first and asks nothing |
+| A scenario that is copied from a unit test can pass although the page is broken | The browser tests read the records in PostgreSQL, not only the page |
+
+### Test results
+
+- **Website: 335 tests passed** in 29 files (before Task 15: 261). They use a simulated backend. 71 of them are about scenarios. For every rule there is a
+  simulated backend that breaks it, and the matching scenario must fail.
+- **Browser tests: 40 passed** in Chromium against real PostgreSQL, Redis, API, publisher and dispatch worker:
+
+| Scenario | Result | Checks | Time |
+|---|---|---|---|
+| Complete Delivery Journey | Passed | 22 | 31.3 s |
+| Three Riders, One Order | Passed | 21 | 2.9 s |
+| Offer Expiration and Retry | Passed | 22 | 37.8 s |
+| Offline Rider Detection | Passed | 21 | 62.8 s |
+| Rider Capacity Enforcement | Passed | 60 | 8.1 s |
+| Duplicate Order Protection | Passed | 7 | 0.4 s |
+| Nearby Rider Selection | Passed | 20 | 3.0 s |
+
+  For "Three Riders", the browser itself was asked for the times of the three requests: the last one was sent before the first answer arrived.
+- At the end of every run, a check over all orders found no order with two riders, no rider with more than three orders and no lost event.
+
+### Assumptions to confirm
+
+- Reliability tests that stop servers are shown as stored results and not as buttons. The task forbids public failure controls.
+- The helper "Finish the open orders" was not asked for. Without it, a cancelled run could block the next one until the demo ends.
+
+### Remaining limitations
+
+- A scenario lives in the browser tab. A reload ends it, and a hidden tab may be slowed down by the browser. A scenario on the server would not have
+  this problem, but it would need a new endpoint that acts for others, which is exactly what should not exist.
+- The time a scenario takes depends on the computer. The shown times are from one laptop.
+- Old browsers without Web Locks cannot notice a second tab. The page says so.
+
+
+## Task 16: Security hardening and production readiness
+
+### Objective
+
+Until now, the system ran on one computer for people we know. A public address is something else: anybody can send anything, at any time, and nobody
+sits beside it. Task 16 prepares the project for that: check it like an attacker, limit what one visitor can use, survive failures, measure honestly
+what it can do, and write down how to start, update, save and restore it on a real server. The deployment itself is Task 17.
+
+### What was found first
+
+- **The original problem statement is not in the project.** The [requirement audit](reports/requirements_audit.md) therefore compares the system with
+  the task descriptions and lists the questions that only the original can answer.
+- **Isolation, payments, assignment and capacity held.** Every attempt to reach another demonstration, to pay a wrong amount or to get a fourth order
+  was refused before any change.
+- **But one visitor could use up the server.** Any number of orders, live connections and requests, and request bodies of any size. And with an
+  invented header, the limit for guessing the access code could be avoided. In total ten weaknesses, see
+  [security_review.md](reports/security_review.md).
+- **Old data was never removed.** Ended demonstrations stayed in PostgreSQL for ever, and finished messages stayed in the Redis Stream.
+- **A short hiccup of PostgreSQL cost a customer 30 seconds.** The worker had reserved the job and did not give it back.
+- **Nothing existed for a real server:** no images, no HTTPS, no backup, no description.
+
+### Architecture
+
+On a server, everything runs in containers. Only one of them can be reached from outside.
+
+```mermaid
+flowchart LR
+    Visitor((Visitor)) -->|"HTTPS 443, HTTP 80"| Web
+
+    subgraph server["One server, Docker Compose"]
+        Web["<b>web</b><br/>Nginx: website, HTTPS,<br/>limits per address"]
+        API["<b>api</b><br/>FastAPI"]
+        subgraph internal["Network without access to the internet"]
+            Publisher["<b>publisher</b><br/>outbox → stream"]
+            Worker["<b>worker</b><br/>stream → offers"]
+            Postgres[("<b>postgres</b><br/>orders, offers, riders")]
+            Redis[("<b>redis</b><br/>positions, stream,<br/>presence")]
+        end
+        Check["<b>check</b><br/>refuses bad settings"] -.-> Migrate["<b>migrate</b><br/>updates the tables"]
+        Migrate -.-> API
+    end
+
+    Web -->|"/api, /docs, /health"| API
+    API --> Postgres
+    API --> Redis
+    Publisher --> Postgres
+    Publisher --> Redis
+    Worker --> Postgres
+    Worker --> Redis
+```
+
+`check` and `migrate` run once at the start and end again. If one of them fails, nothing else starts. All details and all commands are in
+[deploy/README.md](deploy/README.md).
+
+### Basic ideas
+
+- **Token bucket.** A bucket with room for 100 coins. Every request costs one coin, and 20 new ones fall in every second. A person who clicks quickly
+  after a pause notices nothing. A program that sends without a pause runs out of coins and gets *429 Too Many Requests*.
+- **Quota.** Not "how often" but "how much in total", like the data volume of a phone contract. Waiting does not help.
+- **Reverse proxy.** Nginx is like the reception of an office building: every visitor talks to the reception, and nobody walks into the offices. It
+  also knows who really came in. The API believes only the reception, and not a visitor who says "I am from another address".
+- **Fail closed.** If the lock of a door breaks, should the door stay open or shut? The access code cannot be checked without Redis, so then nobody
+  gets in. Otherwise, whoever can disturb Redis could guess for ever.
+- **Subresource Integrity.** The page `/docs` loads a program from another server. We wrote down its fingerprint. If somebody changes the program
+  there, the fingerprint no longer fits and the browser does not run it.
+- **Content Security Policy.** A list for the browser: "scripts only from here, pictures only from there". A foreign script that sneaks into the page
+  is not on the list and never runs.
+- **Retention.** How long data is kept. Ended demonstrations stay for 7 days, in case somebody has a question, and are then removed.
+- **Dry run.** A dangerous command first only says what it *would* do, like a print preview. `clean_demos` deletes only with `--apply`.
+- **Lease.** A worker reserves a job for 30 seconds. New: if PostgreSQL stumbles for a moment, the worker gives the reservation back at once instead
+  of letting it run out, like somebody who cancels a table in a restaurant instead of just not coming.
+- **Container query.** Usually, the layout of a page depends on the width of the window. A container query asks how much room a part of the page
+  really has, like furniture that is bought for the room and not for the whole house.
+- **Image and container.** An image is a recipe with all ingredients, a container is the dish. The same image gives the same dish on every computer.
+  In a *multi-stage build*, the first kitchen has all the tools, and only the finished dish goes to the table.
+- **Least privilege.** Everybody gets only the keys they need. The programs run as an ordinary user, cannot change their own files, and use a database
+  account that can read and write but never create an administrator.
+- **Liveness check.** "Do you still answer?" Docker asks every program regularly. The workers have no address to ask, so they touch a file after every
+  report, and Docker looks at its age.
+
+### Limits and cleanup
+
+All values, their reasons, and what happens if a limiter itself fails, are in the [reference](docs/reference.md#limits). The most important ones for
+one demonstration: 100 orders, 12 live connections, 20 requests per second, 2 positions per second and rider. Requests may have at most 64 KiB. The
+limits count only demonstrations. Evaluator actors are not affected, so automated tests of the hackathon see the same API as before.
+
+In the busiest five seconds of the browser tests, two visitors with several open tabs together sent 59 requests. The limit allows each of them 200
+in this time, so honest visitors never notice it.
+
+`uv run python -m app.commands.clean_demos` removes demonstrations that ended more than 7 days ago, with everything that belongs to them. It is a
+dry run unless `--apply` is given. It touches only records with a `demo_session_id`, so never evaluator actors, never ordinary orders, and never the
+old records from before the isolation, because nobody can say for sure whose they are. A demonstration with an unfinished job waits until the worker
+has closed it.
+
+The stream keeps the newest 10,000 finished messages. `XTRIM ... ACKED` makes sure that a message which nobody has confirmed is never removed,
+however old it is.
+
+### Files, classes and functions
+
+Limits:
+
+| File | Contents |
+|---|---|
+| `app/core/rate_limit.py` | `RateLimiter`: one token bucket for each caller, in memory. `take` takes a coin or says how long to wait. Full buckets are forgotten, so the memory does not grow |
+| `app/services/demo_limits.py` | `DemoLimits`: which bucket for which request: requests, control center, positions, acceptances |
+| `app/dependencies/limits.py`, `client.py` | `limit_locations`, `limit_acceptances`: count before anything expensive happens, and hand the rider on to the route, so the identity is checked once. `get_client_address`: the address of a visitor, or the whole network for IPv6 |
+| `app/exceptions/limits.py` | `TooManyRequestsError`, `DemoOrderQuotaError`, `TooManyStreamsError`: all answer 429 |
+| `app/services/orders.py` | Changed: counts the orders of a demonstration in the transaction that creates the next one, and holds the session, so it cannot end in between |
+| `app/services/tracking_gateway.py` | Changed: counts the live connections of each demonstration |
+| `app/main.py`, `app/core/config.py` | Changed: size limit, trusted proxies, and rules for production secrets |
+
+Reliability and cleanup:
+
+| File | Contents |
+|---|---|
+| `app/repositories/demo_cleanup.py`, `app/services/demo_cleanup.py` | `find_removable`, `lock_if_removable`, `delete`: one demonstration per transaction, checked again under the lock |
+| `app/commands/clean_demos.py` | The command for it: `parse_arguments`, `describe`, `main` |
+| `app/services/maintenance.py` | `RedisCleanup`: removes silent riders and old finished messages |
+| `app/repositories/redis_streams.py` | New `trim` |
+| `app/services/dispatch.py`, `outbox_publisher.py` | New `_try_release`: gives reservations back if PostgreSQL fails |
+| `app/services/worker_heartbeat.py` | New `_mark_alive`: the file that Docker looks at |
+
+Production:
+
+| File | Contents |
+|---|---|
+| `Dockerfile`, `frontend/Dockerfile` | The two images: Python programs, and Nginx with the built website |
+| `frontend/nginx.conf` | HTTPS, security headers, limits, live connections without a buffer, long caching for files that never change |
+| `compose.production.yaml` | All containers, networks, volumes, time limits and memory limits |
+| `.env.production.example` | Template for the settings. It contains no secrets, and the system refuses to start with an untouched copy |
+| `app/commands/check_settings.py` | Names every wrong setting at once, but never its value |
+| `app/routes/docs.py` | Swagger UI with a checksum and its own Content Security Policy |
+| `deploy/postgres/create_application.sql` | Creates the database account without administrator rights |
+| `deploy/backup.sh`, `deploy/install_certificate.sh` | Backup with a check that it can be read, and a new certificate without an interruption |
+| `deploy/check_server.py` | Looks at a running server from outside, like a visitor and like an attacker. Needs nothing but Python |
+| `compose.yaml`, `load_testing/compose.yaml` | Changed: `init: true` for PostgreSQL, see *Problems and solutions* below |
+
+Tests and measurements:
+
+| File | Contents |
+|---|---|
+| `tests/integration/test_access_control.py` | A table with every route and who may use it. A new route that is not in the table fails the test |
+| `tests/integration/test_demo_limits.py`, `test_demo_cleanup.py`, `tests/unit/test_rate_limit.py`, `test_client_address.py`, `test_body_limit.py`, `test_docs.py`, `test_deployment.py` | One group for each protection |
+| `load_testing/checks.py` | Now 16 rules instead of 11 that must hold after every run, also about history, payment and foreign demonstrations |
+| `tests/integration/test_load_test_rules.py` | Breaks each of the 16 rules on purpose. A checker that never complains would prove nothing |
+| `load_testing/viewers.py` | `Viewers`: people who look at the control center while others order. The option is `--viewers` |
+| `load_testing/failures.py` | New case in `crashes`: `postgres_hesitates` locks a table until a query of the worker fails, and measures how long the order waits afterwards |
+| `load_testing/website.py` | Changed: the page *Performance* now shows the final measurements |
+| `frontend/e2e/layout.ts` | `findTextOutsideItsBox`: searches a page for texts that stick out of their card. A browser does not complain about that, so only a person or this function can notice it |
+
+Website, in `frontend/src/`:
+
+| File | Contents |
+|---|---|
+| `features/operations/ActivityList.tsx` | Changed: its layout follows the width of the list, see *Container query* above |
+| `lib/queryClient.ts` | Changed: an answer counts as fresh for one second instead of ten, so a page that opens asks at once |
+| `features/orders/useOrders.ts` | Changed: hands on only the values that the pages use, so they are not drawn again for nothing |
+
+### Performance
+
+| Question | Measured |
+|---|---|
+| 3 orders per second, our assumed peak | 95 of 100 orders are placed within 19 ms, and the API needs 39 % of one processor core |
+| 6 per second with 1,000 riders, ten times the average | 23 ms and 57 %, no request failed |
+| The limit of one API process | Between 6 and 12 orders per second. Then its core is full, and everything gets slow, but nothing gets wrong |
+| Live connections | 1,024 at once, about 54 KiB of memory each |
+| Ten minutes without a break | 1,750 of 1,750 orders delivered, and nothing got slower |
+| Business rules | 298 checks over 5,944 orders, none broken |
+
+**Do the protections cost speed?** To find out, the last release and the new version were measured in turn on the same day: old, new, new, old. Under traffic, there is no
+difference. Only a single report of a position needs 0.03 ms more.
+
+**What was improved?** Only what a measurement had shown:
+
+1. After a hiccup of PostgreSQL, an order waited until the reservation of the worker ran out: 25 s. Now the worker gives it back: 0.1 s.
+2. Every report of a position went through the identity check twice, like a visitor who has to show their passport again at every door of the same building. Now
+   the limit stands behind the check in the same chain and gets the result from it. That saves 7 % of the work.
+
+**What was not changed, although it would be possible?** Indexes, pools and pauses. The queries need less than a millisecond, nobody waited for a connection, and every
+index makes writing slower. A change without a measured reason only adds risk.
+
+Everything about this: [final_performance_report.md](reports/final_performance_report.md).
+
+### Problems and solutions
+
+| Problem | Solution |
+|---|---|
+| With Nginx in front, every visitor seemed to come from the same address, so ten wrong codes of one person would have locked out everybody | The API believes the header `X-Forwarded-For`, but only from the address of Nginx, and Nginx always writes it itself |
+| Judges who sit in one room often share one network address. Right codes counted as attempts too, so the eleventh of them would have had to wait up to ten minutes. And Nginx allowed only 50 requests per second for the whole room | Only wrong codes count now: a right one gives its attempt back. Nginx allows 150 requests per second, enough for all 20 places behind one address. A test compares the two files |
+| After the container of the API was replaced, Nginx still sent requests to its old address and answered 502 | Nginx asks for the address again every second (`resolver ... valid=1s`) |
+| A load test compared the new version with the old one, but both used the same prepared database. The old version did not know the newest migration and could not start | Each version now has a prepared database of its own |
+| A browser test failed now and then: a second tab sent a question in the same moment in which the first one ended the demonstration | The website was right, and the test was wrong. It now waits, and also proves that the second tab closes by itself |
+| Playwright's WebKit clicks beside the buttons on this version of macOS | A defect of the tool, not of the website. The same tests passed with WebKit under Linux in a container |
+| The tests for the containers left demonstrations open, so later tests found no free place | Every browser test now ends its own demonstration |
+| **The health check of PostgreSQL could restart PostgreSQL.** On a computer that was far too busy, the check took longer than its three seconds, and Docker cut it off. In Linux, a program whose parent is gone is an *orphan*, and process 1 adopts it. In the container, process 1 was PostgreSQL. The orphan ended with an error, and PostgreSQL thought: one of my own processes has crashed, so I close everything and start again | `init: true` puts a tiny helper in front, which is process 1 and quietly takes care of orphans. To prove it, PostgreSQL was frozen for nine seconds: two checks were cut off, and nothing happened. A test makes sure that the line stays in all three Compose files |
+| The most frequent request, the report of a position, had become slower | Measured piece by piece: the identity was checked twice. See *Performance* above |
+| On a phone of 320 pixels, the page *Performance* was wider than the screen, because the name of a file was too long | The name may break into two lines. A browser test had noticed it |
+| On large screens, the list beside a scenario had one word per line, and order numbers stuck out of the card. The list looked at the window, which was wide, and not at its column, which was narrow | A container query. And because no test had noticed it, there is a new search for such texts on all pages |
+| Right after a scenario, the fleet map still showed an order as "picked up" that had been delivered 11 seconds before. For ten seconds, an answer counted as fresh, so the page did not ask when it was opened | An answer now counts as fresh for one second only. The number of requests stays almost the same: 2,199 instead of 2,192 in 15 minutes |
+| After this change, a test of the website became too slow. The reason was older: the list of orders copied the complete result of a query, and so it was drawn again for every small detail of it | It now takes only what it shows. The test needs 0.6 s instead of 0.9 s, which is faster than before the change |
+| A judge who follows the README word by word would have waited in vain: *Watch a complete delivery* opens the page, but *Start* has to be clicked there | The README was corrected and then followed by a program, in a fresh copy of the project, with exactly the names that are printed there |
+| The failure test failed once: it accepted an offer exactly in the moment in which the offer ended | The backend was right to refuse. The test now accepts the next offer |
+| Swagger UI did not start with a strict Content Security Policy | The page has its own small policy: only its two files with their checksums, and one script with a fingerprint |
+
+### Test results
+
+| Tests | Result |
+|---|---|
+| Backend: `uv run pytest` | 1,271 passed, 0 failed, 0 skipped |
+| Website: `npm test` in `frontend/` | 336 passed, 0 failed, 0 skipped |
+| Browser with the real system: `npm run test:e2e` in `frontend/` | 41 passed, 0 failed, 0 skipped |
+| Browser with the production containers | 37 of 37 each in Chromium (second run, the first one was disturbed by other checks on the same laptop), Firefox and WebKit |
+| Programs killed, messages lost, PostgreSQL hesitating: `load_testing crashes` | Always exactly one delivery |
+| Redis and PostgreSQL killed, API restarted, live connections cut: `load_testing outages` | 191 of 191 orders delivered |
+| Simultaneous requests: `load_testing races` | One winner for each of 161 orders, no wrong answer |
+| `ruff check`, `ruff format --check`, `alembic check`, types, ESLint, Prettier, build | No message |
+
+What was tested in detail, and what was not: [final_test_report.md](reports/final_test_report.md). The production setup:
+[deployment_readiness.md](reports/deployment_readiness.md).
+
+### Assumptions to confirm
+
+- **The evaluator API is off on a public server**, because it gives tokens to everybody. If the hackathon wants to call it there automatically, this
+  has to be decided before Task 17.
+- One server is enough, and a few seconds without service during an update are acceptable.
+- Ended demonstrations are kept for 7 days.
+- The numbers for the limits were chosen from measurements of real visitors, with a lot of room.
+- Nobody may cancel an order, because no task says who may.
+
+### Remaining limitations
+
+- One server: if it fails, everything is down until it is back. There is no alarm by mail or phone.
+- Docker starts a program again if it ends, but not if it hangs. The health check only shows it.
+- The limits per second count in each API process. With two processes, twice as much gets through. The template uses one.
+- During a failure of Redis, demonstrations cannot be started and not be paid. Orders are still accepted and are dispatched afterwards.
+- Not tested: a restart of the whole server, the speed of a real processor from Intel or AMD (the images were tried out in emulation), a day of continuous traffic, and an
+  attack from many computers.

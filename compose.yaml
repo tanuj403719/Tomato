@@ -7,6 +7,11 @@ services:
   postgres:
     image: postgres:16.16
     restart: unless-stopped
+    # Starts a tiny helper as process 1, and PostgreSQL behind it. Otherwise PostgreSQL
+    # is process 1 and adopts every orphan in the container. On a very busy computer, a
+    # health check that takes too long is cut off and leaves such an orphan. It ends
+    # with an error, PostgreSQL takes that for a crash of its own, and restarts.
+    init: true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}

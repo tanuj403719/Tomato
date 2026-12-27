@@ -1,0 +1,6 @@
+# Built again inside the image
+node_modules
+dist
+e2e-results
+# Personal settings of a developer must not end up in the public website.
+.env*

@@ -18,12 +18,12 @@ from app.schemas.eval import (
     CreateActorsResponse,
     RiderCredentials,
 )
+from app.services.geo import move_location
 
 logger = logging.getLogger(__name__)
 
 # Our choice: a realistic distance for food delivery within one city.
 RESTAURANT_RADIUS_KM = 3
-_KM_PER_DEGREE = 111.32
 
 
 # Picks a pickup point for a restaurant.
@@ -40,18 +40,7 @@ def random_location_near(center: Location, radius_km: float) -> Location:
     # Without the square root, points would crowd around the middle, because
     # an outer ring has more area than an inner ring of the same width.
     distance = radius_km * math.sqrt(random.random())
-    angle = random.uniform(0, 2 * math.pi)
-
-    latitude = center.lat + distance * math.cos(angle) / _KM_PER_DEGREE
-    # Lines of longitude move closer together away from the equator, so the
-    # same distance covers more degrees.
-    km_per_degree = _KM_PER_DEGREE * math.cos(math.radians(center.lat))
-    longitude = center.lng + distance * math.sin(angle) / km_per_degree
-
-    # Stay valid at the poles, and continue at -180 after passing 180.
-    return Location(
-        lat=max(-90.0, min(90.0, latitude)), lng=(longitude + 180) % 360 - 180
-    )
+    return move_location(center, distance, random.uniform(0, 2 * math.pi))
 
 
 # Creates batches of actors with their tokens.
@@ -142,7 +131,7 @@ class EvalService:
             )
 
         logger.info(
-            "Evaluator actors created",
+            "Actors created",
             extra={
                 "riders": len(riders),
                 "restaurants": len(restaurants),

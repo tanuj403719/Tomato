@@ -34,3 +34,16 @@ addopts = "--strict-markers"
 markers = [
     "integration: needs real PostgreSQL and Redis (docker compose up -d --wait)",
 ]
+
+# Rules of the linter: uvx ruff@0.17.8 check .    Layout: uvx ruff@0.17.8 format --check .
+# Besides the standard rules: common mistakes (B), long lines (E501), the order of
+# imports (I) and outdated Python (UP).
+[tool.ruff.lint]
+extend-select = ["B", "E501", "I", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"migrations/versions/*" = ["E501"]
+
+[tool.ruff.format]
+# A migration that was applied somewhere is history. It is not rewritten for the sake of its looks.
+exclude = ["migrations/versions/*"]

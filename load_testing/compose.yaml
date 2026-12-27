@@ -7,6 +7,8 @@ name: tomato-load
 services:
   postgres:
     image: postgres:16.16
+    # A health check that is cut off must not restart PostgreSQL, see ../compose.yaml.
+    init: true
     environment:
       POSTGRES_USER: load
       POSTGRES_PASSWORD: ${LOAD_POSTGRES_PASSWORD:?Use python -m load_testing up}

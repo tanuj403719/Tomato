@@ -11,9 +11,13 @@ import asyncio
 import signal
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
-from load_testing.api import Api
+import asyncpg
+from redis.exceptions import RedisError
+
+from load_testing.api import Account, Api
 from load_testing.checks import count_orders, find_violations, read_backlog
 from load_testing.environment import connect, control_container
 from load_testing.http_client import build_request
@@ -32,6 +36,14 @@ from load_testing.workload import Simulation
 
 _OUTAGE_SECONDS = 6
 _LIMIT_SECONDS = 90
+# What a question to a server can end with while that server is down. Anything else is a
+# mistake of the test, and must be seen.
+_OUTAGE_ERRORS = (
+    OSError,
+    asyncpg.PostgresError,
+    asyncpg.InterfaceError,
+    RedisError,
+)
 # Shorter than the default values, so that the crashes can be repeated quickly. The
 # recovery after a crash takes about as long as the lease, and the repair of a lost
 # message as long as the grace period and up to one interval.
@@ -43,6 +55,8 @@ _SHORT_LEASES = {
     "dispatch_pending_idle_timeout_seconds": 10,
     "dispatch_reconcile_grace_seconds": 12,
     "dispatch_reconcile_interval_seconds": 5,
+    # Restaurants answer at once here, except in the test about deadlines.
+    "restaurant_acceptance_timeout_seconds": 8,
 }
 
 
@@ -53,8 +67,8 @@ async def _measure_until(
     """Return the seconds until a condition holds, or None if it never does.
 
     Args:
-        condition: Asked again and again. Errors count as no, because servers may
-            still be down.
+        condition: Asked again and again. Failed connections count as no, because
+            servers may still be down.
         limit: Longest time to wait.
     """
     started_at = time.monotonic()
@@ -63,7 +77,8 @@ async def _measure_until(
             async with asyncio.timeout(2):
                 if await condition():
                     return round(time.monotonic() - started_at, 2)
-        except Exception:
+        # A timeout is an OSError as well.
+        except _OUTAGE_ERRORS:
             pass
         await asyncio.sleep(0.05 if waited < 20 else 0.2)
     return None
@@ -399,6 +414,27 @@ class CrashTest:
         query = "SELECT count(*) FROM dispatch_jobs WHERE order_id = $1"
         return await _fetch(query, order_id) == 1
 
+    # Accepts the order.
+    async def _accept(self, order_id: str) -> Account:
+        """Accept an offer. If it ends in that very moment, wait for the next one.
+
+        Args:
+            order_id: The order.
+
+        Returns:
+            The rider who has the order now.
+
+        Raises:
+            RuntimeError: If no offer could be accepted.
+        """
+        for _ in range(3):
+            offers = (await self._site.wait_for_offers([order_id], 1))[order_id]
+            rider, offer = offers[0]
+            answer = await self._api.accept(rider, offer["offer_id"])
+            if answer is not None and answer.status == 200:
+                return rider
+        raise RuntimeError("No offer could be accepted")
+
     # Lets the order reach its customer.
     async def _finish(self, order_id: str) -> dict[str, Any]:
         """Deliver the order and describe the final state.
@@ -407,10 +443,7 @@ class CrashTest:
             order_id: The order.
         """
         await self._site.ping()
-        offers = (await self._site.wait_for_offers([order_id], 1))[order_id]
-        rider, offer = offers[0]
-        answer = await self._api.accept(rider, offer["offer_id"])
-        assert answer is not None and answer.status == 200
+        rider = await self._accept(order_id)
         await self._site.deliver(rider, order_id)
         entries = await self._redis.xrange(self._stream)
         copies = sum(fields["order_id"] == order_id for _, fields in entries)
@@ -594,13 +627,144 @@ class CrashTest:
         )
         await self._redis.delete(self._stream)
         self._services.start("worker-1")
-        seconds = await _measure_until(lambda: self._has_job(order_id), 40)
+        # Found in the first round after the grace period. The rest is a reserve.
+        limit = (
+            self._settings.dispatch_reconcile_grace_seconds
+            + self._settings.dispatch_reconcile_interval_seconds
+            + 20
+        )
+        seconds = await _measure_until(lambda: self._has_job(order_id), limit)
         result: dict[str, Any] = {"seconds_until_recovered": seconds}
         if seconds is None:
             for name in ("publisher", "worker-1"):
                 self._services.stop(name)
             return result | {"is_delivered": False}
         return result | await self._finish(order_id)
+
+    # Failure 6.
+    async def postgres_hesitates(self) -> dict[str, Any]:
+        """Keep the worker waiting for PostgreSQL until it gives up, then let it go on.
+
+        Nothing crashes here. A lock makes one query slower than the time limit of the
+        worker, as it can happen on a busy server. This must not cost the order the
+        whole time for which the worker had claimed the job.
+        """
+        order_id = await self._prepare(6)
+        hesitation = self._settings.dispatch_operation_timeout_seconds + 1
+        blocker = await connect()
+        try:
+            async with blocker.transaction():
+                await blocker.execute(
+                    "LOCK TABLE rider_offers IN ACCESS EXCLUSIVE MODE"
+                )
+                self._services.start("publisher")
+                self._services.start("worker-1")
+                await _expect(
+                    lambda: _fetch(
+                        "SELECT claim_token IS NOT NULL FROM dispatch_jobs "
+                        "WHERE order_id = $1",
+                        order_id,
+                    ),
+                    "job claimed",
+                )
+                await asyncio.sleep(hesitation)
+        finally:
+            await blocker.close()
+        seconds = await _expect(
+            lambda: _fetch(
+                "SELECT count(*) > 0 FROM rider_offers WHERE order_id = $1", order_id
+            ),
+            "rider asked",
+        )
+        return {
+            "hesitation_seconds": hesitation,
+            "seconds_until_recovered": seconds,
+        } | await self._finish(order_id)
+
+    # Crash 7.
+    async def worker_before_recording_a_refund(self) -> dict[str, Any]:
+        """Kill the worker after the money went back, before that is written down.
+
+        This is the most dangerous moment of a refund. The next worker cannot know
+        whether the money went back. It asks again with the same key.
+        """
+        self._site = Site(self._api, 7)
+        await self._site.create(1, 1)
+        order_id = await self._site.make_paid_order()
+        answer = await self._api.reject(self._site.restaurant, order_id)
+        assert answer is not None and answer.status == 200
+        claimed = "SELECT claim_token IS NOT NULL FROM refunds WHERE order_id = $1"
+        blocker = await connect()
+        try:
+            async with blocker.transaction():
+                # The worker can claim the refund and ask the payment system. To write
+                # the result down, it needs this row.
+                await blocker.execute(
+                    "SELECT FROM orders WHERE id = $1 FOR UPDATE", order_id
+                )
+                self._services.start("worker-1")
+                await _expect(lambda: _fetch(claimed, order_id), "refund claimed")
+                await asyncio.sleep(0.3)
+                self._services.stop("worker-1", signal.SIGKILL)
+        finally:
+            await blocker.close()
+        was_claimed = await _fetch(claimed, order_id)
+        self._services.start("worker-1")
+        return {
+            "refund_was_claimed_at_the_crash": was_claimed
+        } | await self._wait_for_refund(order_id)
+
+    # Failure 8.
+    async def deadline_without_a_worker(self) -> dict[str, Any]:
+        """Let the time to accept run out while no worker is running."""
+        self._site = Site(self._api, 8)
+        await self._site.create(1, 1)
+        order_id = await self._site.make_paid_order()
+        await asyncio.sleep(self._settings.restaurant_acceptance_timeout_seconds + 1)
+        late = await self._api.set_status(
+            self._site.restaurant, order_id, "ACCEPTED", expected=(409,)
+        )
+        before = await _fetch(
+            "SELECT current_status FROM orders WHERE id = $1", order_id
+        )
+        self._services.start("worker-1")
+        return {
+            "status_without_a_worker": before,
+            "answer_to_a_late_acceptance": late and late.status,
+        } | await self._wait_for_refund(order_id)
+
+    # Waits until a customer has the money.
+    async def _wait_for_refund(self, order_id: str) -> dict[str, Any]:
+        """Describe the final state of a cancelled order, and stop the worker.
+
+        Args:
+            order_id: The order.
+        """
+        seconds = await _expect(
+            lambda: _fetch(
+                "SELECT payment_status = 'REFUNDED' FROM orders WHERE id = $1", order_id
+            ),
+            "money back",
+        )
+        connection = await connect()
+        try:
+            violations = await find_violations(connection)
+        finally:
+            await connection.close()
+        self._services.stop("worker-1")
+        return {
+            "seconds_until_recovered": seconds,
+            "refunds": await _fetch(
+                "SELECT count(*) FROM refunds WHERE order_id = $1", order_id
+            ),
+            "successful_refund_events": await _fetch(
+                "SELECT count(*) FROM refund_events e JOIN refunds r "
+                "ON r.id = e.refund_id "
+                "WHERE r.order_id = $1 AND e.event_type = 'SUCCEEDED'",
+                order_id,
+            ),
+            "violations": violations,
+        }
 
     # Counts unconfirmed messages.
     async def _has_pending(self, number: int) -> bool:
@@ -620,9 +784,7 @@ async def run_crashes(options: Options) -> dict[str, Any]:
     Args:
         options: How to run.
     """
-    options = Options(
-        base_url=options.base_url, settings=_SHORT_LEASES | dict(options.settings)
-    )
+    options = replace(options, settings=_SHORT_LEASES | dict(options.settings))
     results = {}
     with noticing_interrupts() as stop:
         async with open_bench("crashes", options) as bench:
@@ -641,10 +803,19 @@ async def run_crashes(options: Options) -> dict[str, Any]:
                 ("Worker killed before XACK", test.consumer_before_confirming),
                 ("Worker killed during a search", test.scheduler_during_a_job),
                 ("Redis lost the message", test.redis_loses_messages),
+                ("PostgreSQL hesitated during a search", test.postgres_hesitates),
+                (
+                    "Worker killed before recording a refund",
+                    test.worker_before_recording_a_refund,
+                ),
+                ("Deadline without a worker", test.deadline_without_a_worker),
             ):
                 if stop.is_set():
                     break
                 print(f"  {name}", flush=True)
                 results[name] = await scenario()
             api.pool.close()
-    return {"settings": _SHORT_LEASES, "scenarios": results}
+    return {
+        "settings": {name: float(options.settings[name]) for name in _SHORT_LEASES},
+        "scenarios": results,
+    }

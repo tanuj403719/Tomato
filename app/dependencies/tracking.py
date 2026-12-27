@@ -72,7 +72,7 @@ async def get_tracking_controller(request: Request) -> TrackingController:
     timeout_seconds = settings.tracking_operation_timeout_seconds
     service = TrackingService(
         state.session_factory,
-        partial(create_order_service, state.tracking_notifier),
+        partial(create_order_service, settings, state.tracking_notifier),
         state.tracking_gateway,
         timeout_seconds,
         settings.tracking_heartbeat_seconds,

@@ -218,9 +218,12 @@ async def seed_orders(
     tables = {
         "orders": (
             "orders",
-            "id restaurant_id rider_id customer_id delivery_address delivery_latitude "
-            "delivery_longitude current_status dispatch_status payment_status paid_at "
-            "total_amount idempotency_key request_fingerprint created_at updated_at",
+            (
+                "id restaurant_id rider_id customer_id delivery_address "
+                "delivery_latitude delivery_longitude current_status dispatch_status "
+                "payment_status paid_at total_amount idempotency_key "
+                "request_fingerprint created_at updated_at"
+            ),
         ),
         "history": (
             "order_status_history",
@@ -228,18 +231,24 @@ async def seed_orders(
         ),
         "payments": (
             "payment_events",
-            "id external_event_id order_id event_type amount request_fingerprint "
-            "received_at processed_at",
+            (
+                "id external_event_id order_id event_type amount request_fingerprint "
+                "received_at processed_at"
+            ),
         ),
         "events": (
             "outbox_events",
-            "id order_id event_type payload created_at published_at available_at "
-            "attempt_count",
+            (
+                "id order_id event_type payload created_at published_at available_at "
+                "attempt_count"
+            ),
         ),
         "jobs": (
             "dispatch_jobs",
-            "id order_id event_id offer_round available_at finished_at created_at "
-            "updated_at",
+            (
+                "id order_id event_id offer_round available_at finished_at created_at "
+                "updated_at"
+            ),
         ),
         "offers": (
             "rider_offers",

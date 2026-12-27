@@ -13,6 +13,7 @@ import platform
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +35,15 @@ from load_testing.queries import run_queries
 from load_testing.races import run_races
 from load_testing.report import print_result, print_summary
 from load_testing.runner import Options, run_profile
+from load_testing.stack import (
+    WEBSITE_PORT,
+    create_stack_settings,
+    prepare_stack,
+    run_stack,
+)
 
-DEFAULT_OUTPUT = Path("reports/benchmark_results.json")
+# Ignored by Git. So a quick try never replaces a result that a report is about.
+DEFAULT_OUTPUT = Path("load_testing/.state/results.json")
 
 
 # Limits a number on the command line.
@@ -104,7 +112,13 @@ def parse_arguments() -> argparse.Namespace:
         default=50_000,
         help="finished orders in the database (default: 50000, one day)",
     )
-    up.add_argument("--code", type=_find_code, default=ROOT, help=argparse.SUPPRESS)
+    up.add_argument(
+        "--code",
+        type=_find_code,
+        default=ROOT,
+        metavar="DIRECTORY",
+        help="prepare a database for another version, to compare the two",
+    )
     commands.add_parser("down", help="remove the environment with all its data")
 
     # Options that every test understands.
@@ -116,7 +130,13 @@ def parse_arguments() -> argparse.Namespace:
         help="confirms that the isolated environment is the target",
     )
     shared.add_argument("--label", help="name of the result (default: the profile)")
-    shared.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    shared.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        metavar="FILE",
+        help=f"JSON file that gets the result (default: {DEFAULT_OUTPUT})",
+    )
     shared.add_argument("--seed", type=int, default=1)
     shared.add_argument("--base-url", default=f"http://127.0.0.1:{API_PORT}")
     shared.add_argument("--max-in-flight", type=_between(1, 5000, int), default=500)
@@ -154,6 +174,12 @@ def parse_arguments() -> argparse.Namespace:
     run.add_argument("--customers", type=_between(6, 10_000, int))
     run.add_argument("--streams", type=_between(0, 5000, int))
     run.add_argument("--allow-overload", action="store_true")
+    run.add_argument(
+        "--viewers",
+        type=_between(0, 200, int),
+        default=0,
+        help="people who look at the control center, each in a demo of their own",
+    )
     commands.add_parser(
         "endpoints", parents=[shared], help="measure each endpoint alone"
     )
@@ -169,6 +195,20 @@ def parse_arguments() -> argparse.Namespace:
     )
     commands.add_parser(
         "crashes", parents=[shared], help="kill the workers at exact points"
+    )
+    stack = commands.add_parser(
+        "stack", parents=[shared], help="run everything with the website, for a browser"
+    )
+    stack.add_argument(
+        "--access-code",
+        required=True,
+        help="code that starts a demo there, at least 16 characters",
+    )
+    stack.add_argument(
+        "--website-port",
+        type=_between(1024, 65535, int),
+        default=WEBSITE_PORT,
+        help=f"port of the website (default: {WEBSITE_PORT})",
     )
     return parser.parse_args()
 
@@ -188,6 +228,8 @@ def make_options(arguments: argparse.Namespace) -> Options:
         workers=arguments.workers,
         settings={"dispatch_offer_batch_size": arguments.parallel_offers}
         | dict(arguments.setting),
+        # Only profiles can have viewers.
+        viewers=getattr(arguments, "viewers", 0),
         code=arguments.code,
     )
 
@@ -203,7 +245,8 @@ def describe_machine() -> dict[str, str]:
         Args:
             *command: Program and arguments.
         """
-        result = subprocess.run(command, capture_output=True, text=True)
+        # A missing answer only leaves a gap in the report, so errors are not raised.
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
         return result.stdout.strip()
 
     settings = ask("pmset", "-g")
@@ -262,7 +305,15 @@ def execute(arguments: argparse.Namespace) -> None:
 
     if stopped := stop_leftover_processes():
         print(f"Stopped leftovers of an interrupted run: {', '.join(stopped)}")
+    if arguments.command == "stack":
+        uvloop.run(prepare_stack())
+        run_stack(
+            create_stack_settings(arguments.access_code, **dict(arguments.setting)),
+            arguments.website_port,
+        )
+        return
     machine = describe_machine()
+    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
     options = make_options(arguments)
     if arguments.command != "run":
         print(arguments.command)
@@ -277,7 +328,8 @@ def execute(arguments: argparse.Namespace) -> None:
         )
         print_result(result)
         label = arguments.label or arguments.command
-        save_result(arguments.output, label, {"machine": machine} | result)
+        details = {"machine": machine, "started_at": started_at}
+        save_result(arguments.output, label, details | result)
         return
 
     profile = PROFILES[arguments.profile].adjusted(

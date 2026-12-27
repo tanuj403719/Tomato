@@ -1,5 +1,6 @@
 """FastAPI dependency that assembles the payment layers."""
 
+from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -30,7 +31,10 @@ def get_payment_controller(
     """
     settings: Settings = request.app.state.settings
     service = PaymentService(
-        session, PaymentRepository(session), request.app.state.tracking_notifier
+        session,
+        PaymentRepository(session),
+        request.app.state.tracking_notifier,
+        timedelta(seconds=settings.restaurant_acceptance_timeout_seconds),
     )
     return PaymentController(
         service,

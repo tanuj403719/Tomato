@@ -1,4 +1,4 @@
-"""Integration tests for the repair of lost messages and the cleanup of riders."""
+"""Integration tests for the repair of lost messages and the cleanup of Redis."""
 
 import asyncio
 import logging
@@ -20,10 +20,11 @@ from app.db.redis import create_redis_client
 from app.dependencies.riders import create_rider_location_service
 from app.dependencies.tracking import create_tracking_notifier
 from app.exceptions.dispatch import RedisUnavailableError
-from app.models import DispatchJob, OutboxEvent
+from app.models import DispatchJob, Order, OutboxEvent
 from app.models.enums import DispatchStatus, OrderStatus
+from app.repositories.redis_streams import DispatchStreamMonitor
 from app.schemas.dispatch import DispatchMessage
-from app.services.maintenance import DispatchReconciler, RiderCleanup
+from app.services.maintenance import DispatchReconciler, RedisCleanup
 from app.services.tracking_notifier import TrackingNotifier
 from tests.integration.database import wait_until_blocked
 from tests.integration.dispatch import (
@@ -34,9 +35,10 @@ from tests.integration.dispatch import (
     load_pending,
     make_consumer,
     make_dispatcher,
+    make_stream,
     send_message,
 )
-from tests.integration.factories import make_rider
+from tests.integration.factories import cancelled_and_refunded, make_rider
 from tests.integration.outbox import make_publisher, stream_key
 from tests.integration.rider_locations import (
     RESTAURANT_LATITUDE,
@@ -280,8 +282,9 @@ async def test_order_that_changes_meanwhile_is_not_dispatched(
         )
         await wait_until_blocked(engine)
         await session.execute(
-            text("UPDATE orders SET current_status = 'CANCELLED' WHERE id = :id"),
-            {"id": message.order_id},
+            update(Order)
+            .where(Order.id == message.order_id)
+            .values(cancelled_and_refunded())
         )
     await repair
     assert await count_jobs(engine, message.order_id) == 0
@@ -317,11 +320,13 @@ async def test_other_orders_get_no_job(
         dispatch_status: Dispatch status of the order.
     """
     has_rider = dispatch_status in (DispatchStatus.ASSIGNED, DispatchStatus.COMPLETED)
+    values: dict[str, Any] = {"current_status": status}
+    if status is OrderStatus.CANCELLED:
+        values = cancelled_and_refunded()
+    if has_rider:
+        values["rider"] = make_rider()
     message = await add_forgotten_order(
-        engine,
-        current_status=status,
-        dispatch_status=dispatch_status,
-        **({"rider": make_rider()} if has_rider else {}),
+        engine, dispatch_status=dispatch_status, **values
     )
     await make_reconciler(engine, redis, settings).reconcile(stop)
     assert await count_jobs(engine, message.order_id) == 0
@@ -426,17 +431,18 @@ async def test_stop_ends_the_repairs_early(
 
 
 # Builds a cleanup that a test controls round by round.
-def make_cleanup(engine: AsyncEngine, redis: Redis, settings: Settings) -> RiderCleanup:
+def make_cleanup(engine: AsyncEngine, redis: Redis, settings: Settings) -> RedisCleanup:
     """Return a cleanup.
 
     Args:
         engine: Engine connected to the test database.
-        redis: Client for the positions.
+        redis: Client for the positions and the stream.
         settings: Settings of the test.
     """
-    return RiderCleanup(
+    return RedisCleanup(
         create_session_factory(engine),
         lambda session: create_rider_location_service(settings, session, redis),
+        make_stream(redis, settings, "cleanup"),
         settings,
     )
 
@@ -545,3 +551,109 @@ async def test_cleanup_reports_an_outage_as_such(
         await make_cleanup(engine, client, unreachable).clean_up(stop)
     assert time.monotonic() - started_at < 10
     await client.aclose()
+
+
+# --- Finished messages ---
+
+
+# Fills the stream quickly. What the messages say does not matter here.
+async def fill_stream(redis: Redis, settings: Settings, count: int) -> list[str]:
+    """Append many messages.
+
+    Args:
+        redis: Client connected directly to Redis.
+        settings: Settings of the test.
+        count: Number of messages.
+
+    Returns:
+        Their entry IDs, the oldest first.
+    """
+    async with redis.pipeline(transaction=False) as pipe:
+        for number in range(count):
+            pipe.xadd(stream_key(settings), {"number": number})
+        return await pipe.execute()
+
+
+# Reads the numbers of the control center.
+async def read_stream(redis: Redis, settings: Settings) -> tuple[int, int | None, int]:
+    """Return the length, and the undelivered and the unconfirmed messages.
+
+    Args:
+        redis: Client connected directly to Redis.
+        settings: Settings of the test.
+    """
+    state = await DispatchStreamMonitor(
+        redis,
+        settings.redis_key_prefix,
+        settings.dispatch_stream_name,
+        settings.dispatch_consumer_group,
+    ).read()
+    return state.entries, state.undelivered, state.unconfirmed
+
+
+# Finished, unconfirmed and undelivered messages at the same time.
+async def test_only_finished_messages_are_removed(
+    engine: AsyncEngine, redis: Redis, settings: Settings, stop: asyncio.Event
+) -> None:
+    """Whatever still needs a worker stays, however old it is."""
+    short = settings.model_copy(update={"dispatch_stream_max_length": 100})
+    stream = make_stream(redis, settings, "worker")
+    await stream.ensure_group()
+    entry_ids = await fill_stream(redis, settings, 1000)
+    # The first 800 are given to a worker, which confirms all except two.
+    received = await stream.read_new(800, 10)
+    unconfirmed = {entry_ids[50], entry_ids[420]}
+    for entry in received:
+        if entry.id not in unconfirmed:
+            await stream.acknowledge(entry.id)
+
+    await make_cleanup(engine, redis, short).clean_up(stop)
+
+    stored = {entry_id for entry_id, _ in await redis.xrange(stream_key(settings))}
+    assert unconfirmed <= stored
+    assert set(entry_ids[800:]) <= stored
+    assert len(stored) < 1000
+    # The numbers are still right after the removal.
+    assert await read_stream(redis, settings) == (len(stored), 200, 2)
+    # Another worker can take the unconfirmed messages over, with their content.
+    other = make_stream(redis, settings, "other")
+    taken_over = await other.reclaim(10, 0)
+    assert {entry.id: entry.fields for entry in taken_over} == {
+        entry_ids[50]: {"number": "50"},
+        entry_ids[420]: {"number": "420"},
+    }
+
+
+# The worst moment for a mistake: nobody has read anything for hours.
+async def test_a_long_queue_is_never_shortened(
+    engine: AsyncEngine, redis: Redis, settings: Settings, stop: asyncio.Event
+) -> None:
+    """Messages that nobody has received stay, even far above the limit."""
+    short = settings.model_copy(update={"dispatch_stream_max_length": 100})
+    await make_stream(redis, settings, "worker").ensure_group()
+    await fill_stream(redis, settings, 1000)
+
+    await make_cleanup(engine, redis, short).clean_up(stop)
+
+    assert await read_stream(redis, settings) == (1000, 1000, 0)
+
+
+# The normal case after some days.
+async def test_the_newest_messages_stay(
+    engine: AsyncEngine, redis: Redis, settings: Settings, stop: asyncio.Event
+) -> None:
+    """At least as many as wanted remain, and at most one block of 100 more."""
+    short = settings.model_copy(update={"dispatch_stream_max_length": 250})
+    stream = make_stream(redis, settings, "worker")
+    await stream.ensure_group()
+    entry_ids = await fill_stream(redis, settings, 1000)
+    for entry in await stream.read_new(1000, 10):
+        await stream.acknowledge(entry.id)
+
+    await make_cleanup(engine, redis, short).clean_up(stop)
+
+    entries, undelivered, unconfirmed = await read_stream(redis, settings)
+    assert 250 <= entries < 350
+    assert (undelivered, unconfirmed) == (0, 0)
+    [(newest, _)] = await redis.xrevrange(stream_key(settings), count=1)
+    assert newest == entry_ids[-1]

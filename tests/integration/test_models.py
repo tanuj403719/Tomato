@@ -22,6 +22,7 @@ from app.models.enums import (
 )
 from tests.integration.database import violated_constraint
 from tests.integration.factories import (
+    cancelled_and_refunded,
     make_assigned_order,
     make_customer,
     make_offer,
@@ -284,6 +285,28 @@ async def test_unpaid_orders_cannot_progress(
     assert violation == "ck_orders_paid_before_acceptance"
 
 
+# Builds a paid order in any state.
+def make_paid_order(
+    current_status: str, dispatch_status: str, has_rider: bool
+) -> Order:
+    """Return an unsaved, paid order. If it is cancelled, the money went back.
+
+    Args:
+        current_status: Status of the order.
+        dispatch_status: Status of the search for a rider.
+        has_rider: Whether a rider is assigned.
+    """
+    status = OrderStatus(current_status)
+    values = {"current_status": status}
+    if status is OrderStatus.CANCELLED:
+        values = cancelled_and_refunded()
+    return make_ready_order(
+        **values,
+        dispatch_status=DispatchStatus(dispatch_status),
+        rider=make_rider() if has_rider else None,
+    )
+
+
 # Checks combinations of order status, dispatch status and rider that are wrong.
 @pytest.mark.parametrize(
     ("current_status", "dispatch_status", "has_rider", "constraint"),
@@ -313,11 +336,7 @@ async def test_impossible_dispatch_states_are_rejected(
     constraint: str,
 ) -> None:
     """The two statuses and the rider must never contradict each other."""
-    order = make_ready_order(
-        current_status=OrderStatus(current_status),
-        dispatch_status=DispatchStatus(dispatch_status),
-        rider=make_rider() if has_rider else None,
-    )
+    order = make_paid_order(current_status, dispatch_status, has_rider)
 
     assert await save_and_get_violation(session, order) == constraint
 
@@ -345,13 +364,7 @@ async def test_valid_paid_states_are_accepted(
     session: AsyncSession, current_status: str, dispatch_status: str, has_rider: bool
 ) -> None:
     """A paid order can be in every state of the intended lifecycle."""
-    session.add(
-        make_ready_order(
-            current_status=OrderStatus(current_status),
-            dispatch_status=DispatchStatus(dispatch_status),
-            rider=make_rider() if has_rider else None,
-        )
-    )
+    session.add(make_paid_order(current_status, dispatch_status, has_rider))
     await session.flush()
 
 
@@ -366,7 +379,7 @@ async def test_unpaid_order_can_be_cancelled(session: AsyncSession) -> None:
 @pytest.mark.parametrize(
     ("overrides", "constraint"),
     [
-        ({"amount": Decimal("-1")}, "ck_payment_events_amount_range"),
+        ({"amount": Decimal(-1)}, "ck_payment_events_amount_range"),
         (
             {"request_fingerprint": "short"},
             "ck_payment_events_request_fingerprint_sha256",
@@ -389,7 +402,7 @@ async def test_invalid_payment_events_are_rejected(
         "external_event_id": "event-1",
         "order_id": order.id,
         "event_type": "payment.succeeded",
-        "amount": Decimal("500"),
+        "amount": Decimal(500),
         "request_fingerprint": "a" * 64,
     }
     session.add(PaymentEvent(**values))
@@ -469,8 +482,12 @@ async def test_unknown_status_is_rejected(
 ) -> None:
     """Raw SQL, which bypasses our Python enums, cannot store a bad status."""
     # A cancelled order may have any dispatch status, so the only rule left to
-    # break is the list of allowed values.
-    offer = make_offer(order=make_order(current_status=OrderStatus.CANCELLED))
+    # break is the list of allowed values. The same is true for the payment status of
+    # an order that was paid once.
+    order = make_order(current_status=OrderStatus.CANCELLED)
+    if column == "payment_status":
+        order = make_ready_order(**cancelled_and_refunded())
+    offer = make_offer(order=order)
     history = OrderStatusHistory(
         order=offer.order,
         previous_status=OrderStatus.PLACED,
@@ -528,9 +545,7 @@ async def test_order_offers_to_many_riders_but_one_accepts(
     order = make_order()
     now = datetime.now(UTC)
     session.add_all([make_offer(order=order) for _ in range(3)])
-    session.add(
-        make_offer(order=order, status=OfferStatus.ACCEPTED, responded_at=now)
-    )
+    session.add(make_offer(order=order, status=OfferStatus.ACCEPTED, responded_at=now))
     await session.flush()
 
     violation = await save_and_get_violation(
@@ -595,9 +610,7 @@ async def test_order_with_history_cannot_be_deleted(session: AsyncSession) -> No
     with pytest.raises(IntegrityError) as error:
         await session.flush()
 
-    assert (
-        violated_constraint(error.value) == "fk_order_status_history_order_id_orders"
-    )
+    assert violated_constraint(error.value) == "fk_order_status_history_order_id_orders"
 
 
 # Checks that updates refresh updated_at without a hidden query.

@@ -8,7 +8,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,7 @@ from redis.asyncio import Redis
 
 from app.core.config import Settings
 from app.db.redis import create_redis_client
+from app.repositories.worker_heartbeats import WorkerType
 from load_testing.api import ACCEPT, CREATE_ORDER, SEND_LOCATION, SET_STATUS, Api
 from load_testing.checks import (
     count_orders,
@@ -38,6 +39,7 @@ from load_testing.environment import (
 from load_testing.metrics import Histogram, Recorder
 from load_testing.monitor import Monitor
 from load_testing.profiles import Profile, Stage
+from load_testing.viewers import Viewers, create_viewer_settings
 from load_testing.workload import LOCATION_LATENCY, SCHEDULE_DELAY, Simulation
 
 # Shorter than in operation, so that an ignored offer does not stop a short test.
@@ -65,6 +67,7 @@ class Options:
         api_processes: Number of Uvicorn worker processes.
         workers: Number of dispatch workers.
         settings: Application settings that differ from the defaults.
+        viewers: Number of people who look at the control center during the test.
         code: Directory with the application to run. Another one than this project
             allows a comparison with an older version.
     """
@@ -75,6 +78,7 @@ class Options:
     api_processes: int = 1
     workers: int = 1
     settings: Mapping[str, Any] = field(default_factory=dict)
+    viewers: int = 0
     code: Path = ROOT
 
 
@@ -144,11 +148,13 @@ async def open_bench(name: str, options: Options) -> AsyncIterator[TestBench]:
             check_target(options.base_url)
             yield TestBench(settings, services, database, monitor_database, redis)
     finally:
-        # Exactly the keys that the application creates. Nothing is flushed.
+        # Exactly the keys that the application creates. Nothing is flushed. The reports
+        # of the single worker processes expire by themselves.
         await redis.delete(
             f"{prefix}:riders:geo",
             f"{prefix}:riders:last_seen",
             f"{prefix}:{settings.dispatch_stream_name}",
+            *(f"{prefix}:workers:{worker_type}" for worker_type in WorkerType),
         )
         await redis.aclose()
         await database.close()
@@ -187,8 +193,12 @@ async def run_profile(name: str, profile: Profile, options: Options) -> dict[str
     """
     check_plan(profile)
     recorder = Recorder()
+    # The codes for the viewers are secrets. So these settings are not part of the
+    # results.
+    secret_settings = create_viewer_settings(options.viewers) if options.viewers else {}
+    complete = replace(options, settings=dict(options.settings) | secret_settings)
     with noticing_interrupts() as stop:
-        async with open_bench(name, options) as bench:
+        async with open_bench(name, complete) as bench:
             api = Api(
                 options.base_url,
                 bench.settings.payment_webhook_secret,
@@ -197,6 +207,14 @@ async def run_profile(name: str, profile: Profile, options: Options) -> dict[str
             )
             simulation = Simulation(profile, api, options.seed)
             await simulation.prepare(bench.database)
+            viewers = Viewers(
+                api,
+                options.base_url,
+                bench.settings,
+                options.viewers,
+                seed=options.seed,
+            )
+            await viewers.prepare()
             monitor = Monitor(
                 bench.monitor_database,
                 bench.redis,
@@ -213,10 +231,12 @@ async def run_profile(name: str, profile: Profile, options: Options) -> dict[str
             )
             watching = asyncio.create_task(monitor.run())
             try:
+                await viewers.start()
                 result = await _run_stages(
                     profile, simulation, monitor, bench, recorder, stop
                 )
             finally:
+                await viewers.stop()
                 await simulation.stop()
                 watching.cancel()
                 await asyncio.gather(watching, return_exceptions=True)
@@ -230,6 +250,7 @@ async def run_profile(name: str, profile: Profile, options: Options) -> dict[str
             "api_processes": options.api_processes,
             "dispatch_workers": options.workers,
             "max_in_flight": options.max_in_flight,
+            "viewers": options.viewers,
             "changed_settings": TEST_SETTINGS | dict(options.settings),
         },
         **result,

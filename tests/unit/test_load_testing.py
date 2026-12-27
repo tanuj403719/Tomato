@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from load_testing import environment
+from load_testing import environment, website
 from load_testing.environment import (
     LoadTestError,
     check_target,
@@ -27,6 +27,7 @@ from load_testing.monitor import parse_cpu_time
 from load_testing.profiles import PROFILES, Profile, Stage
 from load_testing.runner import check_plan, read_logs
 from load_testing.seeding import plan_orders
+from load_testing.viewers import OVERVIEW_PAGE
 
 # --- Statistics ---
 
@@ -276,10 +277,12 @@ def test_only_one_test_can_run(state: Path) -> None:
     Args:
         state: Directory for the lock.
     """
-    with only_one_test():
-        with pytest.raises(LoadTestError, match="Another load test is running"):
-            with only_one_test():
-                pass
+    with (
+        only_one_test(),
+        pytest.raises(LoadTestError, match="Another load test is running"),
+        only_one_test(),
+    ):
+        pass
     with only_one_test():
         pass
 
@@ -442,3 +445,58 @@ def test_logs_are_summarised(tmp_path: Path) -> None:
     assert result["warnings_and_errors"] == {
         "worker: WARNING: Redis unavailable, pausing": 2
     }
+
+
+# --- Extract for the website ---
+
+
+# Checks that the website shows exactly what was measured.
+def test_website_shows_the_measured_results() -> None:
+    """The copy is up to date. If not, run ``python -m load_testing.website``."""
+    assert (website.ROOT / website.TARGET).read_text() == website.render_extract()
+
+
+# Checks that results of different computers are not mixed.
+def test_extract_refuses_results_of_different_computers() -> None:
+    """One description of the environment must fit all tests."""
+    results = json.loads((website.ROOT / website.SOURCE).read_text())
+    results["peak"]["machine"]["processor"] = "Another one"
+
+    with pytest.raises(ValueError, match="different computers"):
+        website.create_extract(results)
+
+
+# Checks that the page of the demo scenarios tells the truth about failures.
+def test_website_shows_the_measured_failures() -> None:
+    """The copy is up to date. If not, run ``python -m load_testing.website``."""
+    copy = (website.ROOT / website.FAILURES_TARGET).read_text()
+
+    assert copy == website.render_failure_extract()
+
+
+# Checks that a failure test cannot be described with the wrong computer.
+def test_failure_extract_refuses_results_of_different_computers() -> None:
+    """One description of the environment must fit all tests."""
+    results = json.loads((website.ROOT / website.SOURCE).read_text())
+    results["outages"]["machine"]["processor"] = "Another one"
+
+    with pytest.raises(ValueError, match="different computers"):
+        website.create_failure_extract(results)
+
+
+# Checks that the simulated viewers do what real ones do.
+def test_viewers_ask_what_the_website_asks() -> None:
+    """The pauses and sizes are the same as in the code of the website."""
+    folder = environment.ROOT / "frontend" / "src" / "features" / "operations"
+    code = "".join(
+        (folder / name).read_text()
+        for name in ("useOperations.ts", "OperationsOverviewPage.tsx", "fleetPoints.ts")
+    )
+    (live, questions), (workers, _) = OVERVIEW_PAGE
+    assert f"live: {live}_000, workers: {workers}_000" in code
+    assert "RECENT_ENTRIES = 8;" in code
+    assert "MAX_ORDERS_ON_MAP = 50;" in code
+    assert [query for _, query in questions if "limit=" in query] == [
+        "?status=PLACED&status=ACCEPTED&status=READY&status=PICKED_UP&limit=50",
+        "?limit=8",
+    ]

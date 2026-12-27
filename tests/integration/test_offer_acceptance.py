@@ -42,6 +42,7 @@ from tests.integration.dispatch import (
     load_order,
     pass_time,
 )
+from tests.integration.factories import cancelled_and_refunded
 from tests.integration.network import open_proxy
 from tests.integration.order_api import load_history, make_actor
 from tests.integration.rider_locations import add_orders, add_riders, age_rider
@@ -475,7 +476,7 @@ async def test_ended_offer_is_refused(
             id="not-prepared",
         ),
         pytest.param(
-            {"current_status": OrderStatus.CANCELLED},
+            cancelled_and_refunded(),
             "Order is not waiting for a rider",
             id="cancelled",
         ),
@@ -540,7 +541,7 @@ async def test_silent_rider_is_offline(
 ) -> None:
     """59 seconds of silence are fine, 61 are not. A new location helps."""
     [rider] = await add()
-    first, [first_offer] = await offer_order(engine, [rider])
+    _, [first_offer] = await offer_order(engine, [rider])
     second, [second_offer] = await offer_order(engine, [rider])
     await age_rider(redis, settings, rider, 57)
     assert (await accept(client, rider, first_offer)).status_code == 200
@@ -658,27 +659,25 @@ async def test_capacity_is_the_limit(
 
 # Checks which orders fill a place.
 @pytest.mark.parametrize(
-    ("status", "dispatch_status", "expected"),
+    ("values", "dispatch_status", "expected"),
     [
-        (OrderStatus.READY, DispatchStatus.ASSIGNED, 409),
-        (OrderStatus.PICKED_UP, DispatchStatus.ASSIGNED, 409),
-        (OrderStatus.DELIVERED, DispatchStatus.COMPLETED, 200),
-        (OrderStatus.CANCELLED, DispatchStatus.ASSIGNED, 200),
+        ({"current_status": OrderStatus.READY}, DispatchStatus.ASSIGNED, 409),
+        ({"current_status": OrderStatus.PICKED_UP}, DispatchStatus.ASSIGNED, 409),
+        ({"current_status": OrderStatus.DELIVERED}, DispatchStatus.COMPLETED, 200),
+        (cancelled_and_refunded(), DispatchStatus.ASSIGNED, 200),
     ],
 )
 async def test_only_active_orders_fill_places(
     client: AsyncClient,
     engine: AsyncEngine,
     add: AddRiders,
-    status: OrderStatus,
+    values: dict[str, Any],
     dispatch_status: DispatchStatus,
     expected: int,
 ) -> None:
     """Delivered and cancelled orders are no burden any more."""
     [rider] = await add(capacity=1)
-    await add_orders(
-        engine, rider, 1, current_status=status, dispatch_status=dispatch_status
-    )
+    await add_orders(engine, rider, 1, dispatch_status=dispatch_status, **values)
     _, [offer_id] = await offer_order(engine, [rider])
 
     assert (await accept(client, rider, offer_id)).status_code == expected

@@ -11,6 +11,16 @@ from sqlalchemy.orm import joinedload
 from app.models import Order, RiderOffer
 from app.models.enums import OfferStatus, OrderStatus
 
+# What makes an offer acceptable. The time is compared as well: an overdue offer is
+# still stored as PENDING until a worker gets to it.
+_IS_OPEN = (
+    RiderOffer.status == OfferStatus.PENDING,
+    RiderOffer.expires_at > func.now(),
+    # The order may have been cancelled or given to someone else.
+    Order.current_status == OrderStatus.READY,
+    Order.rider_id.is_(None),
+)
+
 # Offers that a rider can accept, with order and restaurant.
 #
 # By far the most frequent query: every rider asks every few seconds. Building it
@@ -18,14 +28,7 @@ from app.models.enums import OfferStatus, OrderStatus
 _ACTIVE_OFFERS = (
     select(RiderOffer)
     .join(RiderOffer.order)
-    .where(
-        RiderOffer.rider_id == bindparam("rider_id"),
-        RiderOffer.status == OfferStatus.PENDING,
-        RiderOffer.expires_at > func.now(),
-        # The order may have been cancelled or given to someone else.
-        Order.current_status == OrderStatus.READY,
-        Order.rider_id.is_(None),
-    )
+    .where(RiderOffer.rider_id == bindparam("rider_id"), *_IS_OPEN)
     .order_by(RiderOffer.expires_at, RiderOffer.id)
     .options(joinedload(RiderOffer.order).joinedload(Order.restaurant))
 )
@@ -228,3 +231,21 @@ class RiderOfferRepository:
         """
         result = await self._session.scalars(_ACTIVE_OFFERS, {"rider_id": rider_id})
         return result.all()
+
+    # Counts what several riders can accept.
+    async def count_open(self, rider_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID, int]:
+        """Count the valid offers of many riders with a single query.
+
+        Args:
+            rider_ids: Riders whose offers to count.
+
+        Returns:
+            Number of offers per rider. Riders without any are left out.
+        """
+        rows = await self._session.execute(
+            select(RiderOffer.rider_id, func.count())
+            .join(RiderOffer.order)
+            .where(RiderOffer.rider_id.in_(rider_ids), *_IS_OPEN)
+            .group_by(RiderOffer.rider_id)
+        )
+        return {rider_id: number for rider_id, number in rows}

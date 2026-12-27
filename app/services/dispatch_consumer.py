@@ -17,6 +17,7 @@ from app.exceptions.dispatch import InvalidMessageError, RedisUnavailableError
 from app.models import Order
 from app.models.enums import DispatchStatus, OrderStatus, PaymentStatus
 from app.models.outbox_event import ORDER_READY_FOR_DISPATCH
+from app.repositories.demo_scopes import DemoScopeRepository
 from app.repositories.dispatch_jobs import DispatchJobRepository
 from app.repositories.orders import OrderRepository
 from app.repositories.redis_streams import DispatchConsumerRepository, StreamEntry
@@ -124,6 +125,11 @@ async def start_dispatch(session: AsyncSession, message: DispatchMessage) -> str
     if await jobs.job_exists(order.id):
         return "Duplicate event recognized"
     if can_start_dispatch(order):
+        if not await DemoScopeRepository(session).lock_if_active(order.demo_session_id):
+            # The demonstration ended before its message arrived. FAILED also tells the
+            # reconciler that this order is not forgotten. See ``end_demo_dispatch``.
+            order.dispatch_status = DispatchStatus.FAILED
+            return "Demo session has ended"
         await jobs.add_job(order.id, message.event_id)
         order.dispatch_status = DispatchStatus.SEARCHING
         return JOB_CREATED

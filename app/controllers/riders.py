@@ -3,11 +3,13 @@
 import uuid
 
 from app.core.security import Actor
+from app.schemas.common import Location
 from app.schemas.riders import (
     OfferAcceptanceResponse,
     RiderLocationRequest,
     RiderLocationResponse,
     RiderOfferResponse,
+    RiderStatusResponse,
 )
 from app.services.offer_acceptance import OfferAcceptanceService
 from app.services.rider_locations import RiderLocationService
@@ -49,6 +51,32 @@ class RiderController:
             lat=request.lat,
             lng=request.lng,
             recorded_at=recorded_at,
+        )
+
+    # Handles one request of a rider about themselves.
+    async def get_status(
+        self, rider: Actor, rider_id: uuid.UUID
+    ) -> RiderStatusResponse:
+        """Return a rider's capacity and presence.
+
+        Args:
+            rider: The authenticated rider.
+            rider_id: Rider from the URL.
+
+        Returns:
+            The response body.
+        """
+        status = await self._service.get_status(rider, rider_id)
+        position = status.position
+        return RiderStatusResponse(
+            id=status.rider.id,
+            name=status.rider.name,
+            capacity=status.rider.capacity,
+            active_orders=status.active_orders,
+            is_online=position is not None and position.is_online,
+            location=position
+            and Location(lat=position.latitude, lng=position.longitude),
+            last_seen_at=position and position.last_seen_at,
         )
 
 

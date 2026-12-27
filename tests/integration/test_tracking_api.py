@@ -155,6 +155,7 @@ async def test_snapshot_before_the_assignment(
         "rider_id": None,
         "rider_location": None,
         "rider_online": None,
+        "cancellation_reason": None,
     }
 
 

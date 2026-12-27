@@ -4,11 +4,11 @@ from sqlalchemy import CheckConstraint, Double, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.models.mixins import TimestampMixin, UuidPrimaryKeyMixin
+from app.models.mixins import DemoScopeMixin, TimestampMixin, UuidPrimaryKeyMixin
 
 
 # Represents a restaurant where orders are picked up.
-class Restaurant(UuidPrimaryKeyMixin, TimestampMixin, Base):
+class Restaurant(UuidPrimaryKeyMixin, DemoScopeMixin, TimestampMixin, Base):
     """A restaurant and its fixed location.
 
     There is deliberately no ``orders`` collection: it would grow without

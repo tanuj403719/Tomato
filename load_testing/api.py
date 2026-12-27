@@ -24,6 +24,7 @@ from load_testing.metrics import CONNECTION_ERROR, TIMEOUT, Recorder
 CREATE_ORDER = "POST /api/orders"
 PAY = "POST /api/payments/webhook"
 SET_STATUS = "POST /api/orders/{id}/status"
+REJECT = "POST /api/orders/{id}/reject"
 SEND_LOCATION = "POST /api/riders/{id}/location"
 LIST_OFFERS = "GET /api/riders/{id}/offers"
 ACCEPT = "POST /api/riders/{id}/offers/{id}/accept"
@@ -258,6 +259,26 @@ class Api:
             f"/api/orders/{order_id}/status",
             account=account,
             body=b'{"status": "%s"}' % status.encode(),
+            expected=expected,
+        )
+
+    # Says no.
+    async def reject(
+        self, restaurant: Account, order_id: str, expected: Collection[int] = ()
+    ) -> Response | None:
+        """Reject a paid order.
+
+        Args:
+            restaurant: Restaurant of the order.
+            order_id: Order to reject.
+            expected: Statuses that are a correct answer here.
+        """
+        return await self.call(
+            REJECT,
+            "POST",
+            f"/api/orders/{order_id}/reject",
+            account=restaurant,
+            body=b'{"reason": "KITCHEN_TOO_BUSY"}',
             expected=expected,
         )
 

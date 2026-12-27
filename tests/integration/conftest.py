@@ -15,13 +15,16 @@ from sqlalchemy.pool import NullPool
 from app.core.config import Settings
 from app.db.redis import create_redis_client
 from app.main import create_app
-from app.models import DispatchJob, Order, OutboxEvent
-from app.models.enums import DispatchStatus, OrderStatus
+from app.models import DispatchJob, Order, OutboxEvent, Refund
+from app.models.enums import DispatchStatus, OrderStatus, PaymentStatus
 from tests.helpers import open_started_client
 from tests.integration.database import alembic_config, temporary_database
+from tests.integration.factories import cancelled_and_refunded
 
 WEBHOOK_SECRET = "integration-test-secret"
 JWT_SECRET = "integration-test-secret-for-signing-tokens"
+DEMO_ACCESS_CODE = "integration-test-access-code"
+OPERATOR_CODE = "integration-test-operator-code"
 
 
 # Creates one migrated database for the whole test run.
@@ -85,6 +88,18 @@ async def settings(migrated_database: URL) -> AsyncIterator[Settings]:
         payment_webhook_tolerance_seconds=300,
         jwt_secret=JWT_SECRET,
         eval_api_enabled=True,
+        demo_mode_enabled=True,
+        demo_access_code=DEMO_ACCESS_CODE,
+        # Tests talk plain HTTP, over which a secure cookie would not be sent back.
+        demo_cookie_secure=False,
+        # Tests ask much faster than people. The limits have tests of their own.
+        demo_requests_per_second=10_000,
+        demo_operations_per_second=10_000,
+        demo_locations_per_second=10_000,
+        demo_acceptances_per_second=10_000,
+        operations_mode_enabled=True,
+        operations_access_code=OPERATOR_CODE,
+        operations_cookie_secure=False,
         rider_inactivity_timeout_seconds=60,
         rider_search_radius_km=3,
         rider_search_max_candidates=1000,
@@ -99,6 +114,16 @@ async def settings(migrated_database: URL) -> AsyncIterator[Settings]:
         f"{prefix}:riders:last_seen",
         f"{prefix}:{test_settings.dispatch_stream_name}",
     )
+    # The names of these keys contain hashes or random IDs. SCAN finds them in small
+    # steps, and the pattern matches only this test.
+    for pattern in (
+        f"{prefix}:demo:*",
+        f"{prefix}:demo-riders:*",
+        f"{prefix}:operations:*",
+        f"{prefix}:workers:*",
+    ):
+        async for key in client.scan_iter(match=pattern, count=1000):
+            await client.delete(key)
     await client.aclose()
 
 
@@ -157,7 +182,42 @@ async def no_old_jobs(engine: AsyncEngine) -> None:
                 Order.current_status == OrderStatus.READY,
                 Order.dispatch_status == DispatchStatus.NOT_STARTED,
             )
-            .values(current_status=OrderStatus.CANCELLED)
+            .values(cancelled_and_refunded())
+        )
+
+
+# Keeps cancelled orders of other tests from being handled in this one.
+@pytest.fixture
+async def no_old_refunds(engine: AsyncEngine) -> None:
+    """Finish all refunds of earlier tests, and forget their deadlines.
+
+    Args:
+        engine: Engine connected to the test database.
+    """
+    async with AsyncSession(engine) as session, session.begin():
+        await session.execute(
+            update(Refund)
+            .where(Refund.refunded_at.is_(None))
+            .values(
+                refunded_at=func.now(),
+                failed_at=None,
+                claim_token=None,
+                provider_reference="finished by a test",
+            )
+        )
+        await session.execute(
+            update(Order)
+            .where(
+                Order.payment_status.in_(
+                    [PaymentStatus.REFUND_PENDING, PaymentStatus.REFUND_FAILED]
+                )
+            )
+            .values(payment_status=PaymentStatus.REFUNDED, refunded_at=func.now())
+        )
+        await session.execute(
+            update(Order)
+            .where(Order.current_status == OrderStatus.PLACED)
+            .values(acceptance_deadline=None)
         )
 
 

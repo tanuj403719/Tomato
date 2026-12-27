@@ -3,6 +3,7 @@
 import json
 import logging
 import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -146,6 +147,12 @@ async def test_customer_creates_order(
         "delivery_address": "2 Test Street",
         "delivery_location": {"lat": 28.62, "lng": 77.04},
         "paid_at": None,
+        # Nothing of this is known before the customer pays or somebody cancels.
+        "acceptance_deadline": None,
+        "cancelled_at": None,
+        "cancellation_reason": None,
+        "rejection_reason": None,
+        "refunded_at": None,
     }
     [entry] = await load_history(engine, order.id)
     assert (entry.previous_status, entry.new_status) == (None, OrderStatus.PLACED)
@@ -381,10 +388,15 @@ async def test_order_can_be_paid(
     order = (
         await client.get(f"{ORDERS_PATH}/{created['id']}", headers=customer.headers)
     ).json()
-    assert order["paid_at"] is not None
+    # From now on, the restaurant has two minutes.
+    time_to_accept = datetime.fromisoformat(
+        order["acceptance_deadline"]
+    ) - datetime.fromisoformat(order["paid_at"])
+    assert time_to_accept == timedelta(seconds=120)
     assert order == created | {
         "payment_status": "SUCCEEDED",
         "paid_at": order["paid_at"],
+        "acceptance_deadline": order["acceptance_deadline"],
         "updated_at": order["updated_at"],
     }
     assert (order["status"], order["dispatch_status"]) == ("PLACED", "NOT_STARTED")

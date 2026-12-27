@@ -1,0 +1,11 @@
+# What Docker may see when it builds the image of the Python programs. Everything is
+# forbidden except these files, so passwords, backups and test data cannot get into the image,
+# whatever somebody adds to the project later.
+*
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!migrations
+!app
+**/__pycache__
+**/.DS_Store

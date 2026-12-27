@@ -21,6 +21,7 @@ from app.db.postgres import create_postgres_engine
 from app.repositories.dispatch_jobs import DispatchJobRepository
 from app.repositories.orders import OrderRepository
 from app.repositories.outbox import OutboxRepository
+from app.repositories.refunds import RefundRepository
 from app.repositories.rider_offers import RiderOfferRepository
 from app.repositories.riders import RiderRepository
 from load_testing.environment import connect, create_settings, reset_database
@@ -29,13 +30,18 @@ from load_testing.seeding import Progress, plan_orders, seed_orders
 
 REPETITIONS = 20
 # Orders in each state, about as many as at ten times the average load.
-_RIDERS = 2000
 _PICKED_UP = 1500
 _ASSIGNED = 500
 _OFFERED = 200
 _DUE = 20
 _WAITING = 20
 _LOST = 20
+# Paid orders whose restaurant has not answered, a few of them for too long.
+_UNANSWERED = 100
+_OVERDUE = 20
+# Rejected long ago, and rejected right now.
+_REFUNDED = 2000
+_TO_REFUND = 20
 # Added for the reconciliation. The measurement is repeated without it.
 _EVENT_INDEX = "ix_outbox_events_order_id"
 _EXPLAINABLE = ("SELECT", "INSERT", "UPDATE", "DELETE", "WITH")
@@ -71,6 +77,10 @@ async def _prepare_scene(database: asyncpg.Connection) -> dict[str, list[uuid.UU
         ("due", _DUE, Progress.OFFERED),
         ("waiting", _WAITING, Progress.OFFERED),
         ("lost", _LOST, Progress.OFFERED),
+        ("unanswered", _UNANSWERED, Progress.PAID),
+        ("overdue", _OVERDUE, Progress.PAID),
+        ("refunded", _REFUNDED, Progress.PAID),
+        ("to refund", _TO_REFUND, Progress.PAID),
     ):
         orders = plan_orders(
             count, people["customers"], people["restaurants"], people["riders"]
@@ -93,8 +103,51 @@ async def _prepare_scene(database: asyncpg.Connection) -> dict[str, list[uuid.UU
         "UPDATE outbox_events SET published_at = NULL WHERE order_id = ANY($1)",
         ids["waiting"],
     )
+    await _add_refunds(database, ids)
     await database.execute("VACUUM ANALYZE")
     return ids
+
+
+# Lets time pass for the orders that wait for a restaurant.
+async def _add_refunds(
+    database: asyncpg.Connection, ids: dict[str, list[uuid.UUID]]
+) -> None:
+    """Set deadlines, and cancel some orders like the application does.
+
+    Args:
+        database: Connection to the load test database.
+        ids: Orders by kind.
+    """
+    for name, seconds in (("unanswered", 60), ("overdue", -1)):
+        await database.execute(
+            "UPDATE orders SET acceptance_deadline = "
+            "greatest(now() + $2, paid_at + interval '1 second') WHERE id = ANY($1)",
+            ids[name],
+            timedelta(seconds=seconds),
+        )
+    for name, state in (("refunded", "REFUNDED"), ("to refund", "REFUND_PENDING")):
+        await database.execute(
+            """
+            UPDATE orders SET current_status = 'CANCELLED', cancelled_at = now(),
+              dispatch_status = 'CANCELLED', payment_status = $2::text,
+              cancellation_reason = 'RESTAURANT_REJECTED',
+              rejection_reason = 'KITCHEN_TOO_BUSY',
+              refunded_at = CASE WHEN $2::text = 'REFUNDED' THEN now() END
+            WHERE id = ANY($1)
+            """,
+            ids[name],
+            state,
+        )
+        await database.execute(
+            """
+            INSERT INTO refunds
+              (id, order_id, amount, reason, refunded_at, provider_reference)
+            SELECT gen_random_uuid(), id, total_amount, cancellation_reason,
+              refunded_at, CASE WHEN refunded_at IS NOT NULL THEN 'receipt' END
+            FROM orders WHERE id = ANY($1)
+            """,
+            ids[name],
+        )
 
 
 # Lists what is measured.
@@ -123,6 +176,12 @@ def _list_queries(ids: dict[str, list[uuid.UUID]]) -> dict[str, _Query]:
         ),
         "claim waiting events": lambda session: OutboxRepository(session).claim(
             uuid.uuid4(), 20, lease
+        ),
+        "find overdue orders": lambda session: OrderRepository(
+            session
+        ).lock_overdue_orders(10),
+        "claim due refunds": lambda session: RefundRepository(session).claim(
+            uuid.uuid4(), 10, lease
         ),
         "one order (tracking snapshot)": lambda session: OrderRepository(
             session

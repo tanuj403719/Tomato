@@ -4,22 +4,34 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.pagination import Cursor
 from app.core.security import Actor, ActorRole
 from app.exceptions.auth import AuthenticationError
+from app.exceptions.limits import DemoOrderQuotaError
 from app.exceptions.orders import (
+    AcceptanceExpiredError,
     IdempotencyConflictError,
     OrderAccessDeniedError,
     OrderNotFoundError,
     RestaurantNotFoundError,
 )
 from app.models import Order
-from app.models.enums import DispatchStatus, OrderStatus, PaymentStatus
+from app.models.enums import (
+    CancellationReason,
+    DispatchStatus,
+    OrderStatus,
+    PaymentStatus,
+    RejectionReason,
+)
+from app.repositories.demo_scopes import DemoScopeRepository
 from app.repositories.orders import OrderRepository
 from app.schemas.orders import CreateOrderRequest
-from app.services.order_status import check_transition
+from app.services.cancellation import cancel_paid_order
+from app.services.order_status import check_rejection, check_transition
 from app.services.tracking_notifier import TrackingNotifier
 
 logger = logging.getLogger(__name__)
@@ -63,18 +75,25 @@ class OrderService:
         self,
         session: AsyncSession,
         repository: OrderRepository,
+        scopes: DemoScopeRepository,
         notifier: TrackingNotifier,
+        demo_max_orders: int,
     ) -> None:
         """Create the service.
 
         Args:
             session: Session used to control the transaction.
             repository: Order queries that use the same session.
+            scopes: Knows which demonstrations are running, with the same session.
             notifier: Tells customers who are watching about changes.
+            demo_max_orders: Most orders of one demonstration. Ordinary customers have
+                no such limit.
         """
         self._session = session
         self._repository = repository
+        self._scopes = scopes
         self._notifier = notifier
+        self._demo_max_orders = demo_max_orders
 
     # Creates an order exactly once per idempotency key.
     async def create_order(
@@ -97,23 +116,34 @@ class OrderService:
             The order, and whether this call created it.
 
         Raises:
-            AuthenticationError: If the customer no longer exists.
-            RestaurantNotFoundError: If the restaurant does not exist.
+            AuthenticationError: If the customer no longer exists, or if their
+                demonstration has ended.
+            RestaurantNotFoundError: If the restaurant does not exist, or belongs to
+                another demonstration.
             IdempotencyConflictError: If the key belongs to another request.
+            DemoOrderQuotaError: If their demonstration has too many orders.
         """
         fingerprint = fingerprint_order(request)
 
         # begin() commits when the block ends normally, also through return.
         # Any exception rolls back everything done inside it.
         async with self._session.begin():
-            if not await self._repository.customer_exists(customer_id):
+            customer = await self._repository.find_customer(customer_id)
+            if customer is None:
                 raise AuthenticationError
-            if not await self._repository.restaurant_exists(request.restaurant_id):
+            # A restaurant of another demonstration does not exist for this customer.
+            # The answer is the same as for an unknown ID, so it reveals nothing.
+            if not await self._repository.restaurant_exists(
+                request.restaurant_id, customer.demo_session_id
+            ):
                 raise RestaurantNotFoundError
 
             order = await self._repository.add_order_if_new(
                 {
                     "customer_id": customer_id,
+                    # Copied from the stored customer, never from the request. From
+                    # here on, the order itself says which riders may see it.
+                    "demo_session_id": customer.demo_session_id,
                     "idempotency_key": idempotency_key,
                     "request_fingerprint": fingerprint,
                     "restaurant_id": request.restaurant_id,
@@ -131,13 +161,40 @@ class OrderService:
                     raise IdempotencyConflictError
                 return existing, False
 
-            # Only the request that created the order gets here, so a retry
-            # can never add a second entry.
+            # Only the request that created the order gets here. So a retry never adds
+            # a second entry, and never counts against the limit of a demonstration.
+            if customer.demo_session_id is not None:
+                await self._check_demo(customer.demo_session_id)
             await self._repository.add_initial_history(order)
 
         # Logged after the block, so only once the order is really committed.
         logger.info("Order created", extra={"order_id": str(order.id)})
         return order, True
+
+    # Decides whether a demonstration may have one more order.
+    async def _check_demo(self, demo_session_id: uuid.UUID) -> None:
+        """Refuse a new order if its demonstration is over or has too many.
+
+        The order was inserted a moment ago, in the same transaction. An error here
+        undoes that, as if it had never existed.
+
+        Counting needs a lock. Otherwise, two requests could count at the same moment,
+        both see one free place, and both take it. With the lock, the second one counts
+        after the first one has been saved. The limit is for all customers of the
+        demonstration together, so the lock is on the demonstration.
+
+        Args:
+            demo_session_id: The demonstration.
+
+        Raises:
+            AuthenticationError: If it ended after the token was checked.
+            DemoOrderQuotaError: If this order is one too many.
+        """
+        if not await self._scopes.lock_for_counting(demo_session_id):
+            raise AuthenticationError("The demo session has ended")
+        number = await self._repository.count_demo_orders(demo_session_id)
+        if number > self._demo_max_orders:
+            raise DemoOrderQuotaError
 
     # Loads an order for someone who is part of it.
     async def get_order(self, actor: Actor, order_id: uuid.UUID) -> Order:
@@ -159,6 +216,33 @@ class OrderService:
             raise OrderNotFoundError
         self._check_involved(actor, order)
         return order
+
+    # Loads one page of the caller's own orders.
+    async def list_orders(
+        self,
+        owner: Actor,
+        statuses: Sequence[OrderStatus],
+        after: Cursor | None,
+        limit: int,
+    ) -> tuple[Sequence[Order], Cursor | None]:
+        """Return a page of orders, newest first.
+
+        Args:
+            owner: The authenticated customer, restaurant or rider.
+            statuses: Statuses to include; empty for all of them.
+            after: Where the previous page ended, or None for the first page.
+            limit: Most orders on the page.
+
+        Returns:
+            The orders, and where this page ends, or None if it is the last one.
+        """
+        # One more than needed: if it exists, there is another page. That is
+        # much cheaper than counting all orders.
+        orders = await self._repository.list_orders(owner, statuses, after, limit + 1)
+        if len(orders) <= limit:
+            return orders, None
+        page = orders[:limit]
+        return page, Cursor(page[-1].created_at, page[-1].id)
 
     # Moves an order to another status.
     async def change_status(
@@ -189,6 +273,7 @@ class OrderService:
             PermissionDeniedError: If the step belongs to another role.
             InvalidStatusTransitionError: If the status cannot follow.
             OrderNotPaidError: If the order must be paid for first.
+            AcceptanceExpiredError: If the restaurant accepts too late.
         """
         # begin() commits when the block ends normally, also through return, and
         # thereby releases the lock. Any exception undoes everything inside.
@@ -207,6 +292,8 @@ class OrderService:
             # A repeated request succeeds without a second history entry or event.
             if not must_change:
                 return order
+            if new_status is OrderStatus.ACCEPTED:
+                await self._check_deadline(order)
 
             # Only delivery ends the dispatch. READY leaves it at NOT_STARTED,
             # because no worker is looking for a rider yet.
@@ -228,6 +315,92 @@ class OrderService:
         )
         await self._notifier.order_changed(order.id)
         return order
+
+    # Lets a restaurant say no.
+    async def reject_order(
+        self, actor: Actor, order_id: uuid.UUID, rejection_reason: RejectionReason
+    ) -> Order:
+        """Cancel a paid order for its restaurant, and give the money back.
+
+        The refund is written down in the same transaction, and a worker does it. The
+        answer to the restaurant does not wait for that.
+
+        The lock on the order decides between a restaurant that rejects, one that
+        accepts in another window, and the worker that looks for overdue orders. Whoever
+        gets it first wins, and the others see the result.
+
+        Args:
+            actor: The authenticated caller.
+            order_id: Order to reject.
+            rejection_reason: Why the restaurant cannot prepare it.
+
+        Returns:
+            The cancelled order, unchanged if the restaurant had rejected it before.
+
+        Raises:
+            OrderNotFoundError: If the order does not exist.
+            OrderAccessDeniedError: If the caller is not involved in it.
+            PermissionDeniedError: If the caller is not a restaurant.
+            InvalidStatusTransitionError: If the order was accepted before.
+            OrderNotPaidError: If nobody has paid for it yet.
+            AcceptanceExpiredError: If the time to decide is over. The order is then
+                cancelled anyway, but because of the timeout.
+        """
+        async with self._session.begin():
+            order = await self._repository.lock_order(order_id)
+            if order is None:
+                raise OrderNotFoundError
+            self._check_involved(actor, order)
+            must_change = check_rejection(
+                actor.role,
+                order.current_status,
+                order.cancellation_reason,
+                is_paid=order.payment_status is not PaymentStatus.PENDING,
+            )
+            # A repeated request succeeds. The first reason counts, and there is no
+            # second refund.
+            if not must_change:
+                return order
+            await self._check_deadline(order)
+            await cancel_paid_order(
+                self._session,
+                order,
+                CancellationReason.RESTAURANT_REJECTED,
+                rejection_reason,
+            )
+
+        logger.info(
+            "Order rejected by its restaurant",
+            extra={"order_id": str(order.id), "reason": rejection_reason.value},
+        )
+        await self._notifier.order_changed(order.id)
+        return order
+
+    # Refuses decisions that come too late.
+    async def _check_deadline(self, order: Order) -> None:
+        """Check that the restaurant may still decide about an order.
+
+        The exact limit: a decision counts while the clock of PostgreSQL shows less than
+        the deadline. At the deadline itself, it is too late. The worker cancels from
+        the deadline on, so there is no moment in which both are possible, and none in
+        which neither is.
+
+        The clock is read after the order was locked. Whoever waited for the lock until
+        the deadline had passed is too late, even if the request arrived in time.
+
+        Args:
+            order: Order that was locked.
+
+        Raises:
+            AcceptanceExpiredError: If the deadline has passed, also if no worker has
+                cancelled the order yet.
+        """
+        deadline = order.acceptance_deadline
+        # Orders that were paid before there were deadlines have none.
+        if deadline is None:
+            return
+        if await self._repository.current_time() >= deadline:
+            raise AcceptanceExpiredError
 
     # Refuses everyone who is not part of an order.
     @staticmethod

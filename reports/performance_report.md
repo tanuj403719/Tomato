@@ -604,4 +604,4 @@ uv run python -m load_testing races --env isolated
 uv run python -m load_testing down
 ```
 
-All commands and options are in the [README](../README.md#load-testing).
+All commands and options are in the [reference](../docs/reference.md#load-testing).

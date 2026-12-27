@@ -23,15 +23,23 @@ from app.db.postgres import (
 )
 from app.db.redis import create_redis_client
 from app.repositories.redis_streams import DispatchStreamRepository
+from app.repositories.worker_heartbeats import WorkerHeartbeatRepository, WorkerType
 from app.services.outbox_publisher import OutboxPublisherService
+from app.services.worker_heartbeat import WorkerHeartbeat
 from app.workers.common import pause, stop_on_signals
 
 logger = logging.getLogger(__name__)
 
+# Name of the only loop of this worker in its heartbeats.
+_LOOP = "publisher"
+
 
 # Repeats passes over the outbox until told to stop.
 async def run_loop(
-    service: OutboxPublisherService, settings: Settings, stop: asyncio.Event
+    service: OutboxPublisherService,
+    settings: Settings,
+    stop: asyncio.Event,
+    heartbeat: WorkerHeartbeat | None = None,
 ) -> None:
     """Publish events for as long as the worker runs.
 
@@ -42,6 +50,7 @@ async def run_loop(
         service: Handles one batch of events.
         settings: Settings with the ``outbox_...`` values.
         stop: Set when the worker should end.
+        heartbeat: Learns how each pass went. It only passes that on.
     """
     failures = 0
     problem = None
@@ -49,6 +58,8 @@ async def run_loop(
         try:
             result = await service.publish_batch(stop)
             if result.is_redis_available:
+                if heartbeat is not None:
+                    heartbeat.succeeded(_LOOP)
                 # An empty pass uses only PostgreSQL. It does not show that an
                 # outage of Redis is over.
                 if result.claimed or problem != "Redis unavailable":
@@ -71,6 +82,8 @@ async def run_loop(
                 problem = "Unexpected error"
                 logger.exception(problem)
 
+        if heartbeat is not None:
+            heartbeat.failed(_LOOP, problem)
         delay = calculate_retry_delay(
             failures,
             settings.outbox_retry_base_seconds,
@@ -109,10 +122,19 @@ async def run_publisher(settings: Settings, stop: asyncio.Event) -> None:
             settings,
             publisher_id,
         )
+        heartbeat = WorkerHeartbeat(
+            WorkerHeartbeatRepository(redis, settings.redis_key_prefix),
+            WorkerType.OUTBOX_PUBLISHER,
+            publisher_id,
+            {_LOOP: settings.outbox_poll_interval_seconds},
+            settings,
+        )
+        # Registered last, so it says goodbye before the connections are closed.
+        await cleanup.enter_async_context(heartbeat.reporting())
         logger.info(
             "Publisher started", extra={"publisher": publisher_id, "pid": os.getpid()}
         )
-        await run_loop(service, settings, stop)
+        await run_loop(service, settings, stop, heartbeat)
     logger.info("Publisher stopped", extra={"publisher": publisher_id})
 
 

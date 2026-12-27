@@ -6,9 +6,14 @@ import pytest
 
 from app.core.security import ActorRole
 from app.exceptions.auth import PermissionDeniedError
-from app.exceptions.orders import InvalidStatusTransitionError, OrderNotPaidError
-from app.models.enums import OrderStatus
-from app.services.order_status import check_transition
+from app.exceptions.base import ApplicationError
+from app.exceptions.orders import (
+    AcceptanceExpiredError,
+    InvalidStatusTransitionError,
+    OrderNotPaidError,
+)
+from app.models.enums import CancellationReason, OrderStatus
+from app.services.order_status import check_rejection, check_transition
 
 # Written out here instead of imported, so a mistake in the rules is noticed.
 LIFECYCLE = [
@@ -93,4 +98,72 @@ def test_unpaid_orders_cannot_progress(current: str, requested: str, role: str) 
     with pytest.raises(OrderNotPaidError):
         check_transition(
             ActorRole(role), OrderStatus(current), OrderStatus(requested), is_paid=False
+        )
+
+
+# --- Rejecting ---
+
+
+# Checks the only moment at which a restaurant can say no.
+def test_paid_order_can_be_rejected() -> None:
+    """Between the payment and the acceptance, the order must be cancelled."""
+    assert check_rejection(ActorRole.RESTAURANT, OrderStatus.PLACED, None, is_paid=True)
+
+
+# Checks that asking twice is harmless.
+def test_rejected_order_needs_no_change() -> None:
+    """The restaurant gets False instead of an error."""
+    is_new = check_rejection(
+        ActorRole.RESTAURANT,
+        OrderStatus.CANCELLED,
+        CancellationReason.RESTAURANT_REJECTED,
+        is_paid=True,
+    )
+    assert is_new is False
+
+
+# Checks every reason against a rejection.
+@pytest.mark.parametrize(
+    ("role", "current", "reason", "is_paid", "error"),
+    [
+        ("CUSTOMER", "PLACED", None, True, PermissionDeniedError),
+        ("RIDER", "PLACED", None, True, PermissionDeniedError),
+        # The permission comes first, so a repetition is no way around it.
+        ("CUSTOMER", "CANCELLED", "RESTAURANT_REJECTED", True, PermissionDeniedError),
+        ("RESTAURANT", "PLACED", None, False, OrderNotPaidError),
+        ("RESTAURANT", "ACCEPTED", None, True, InvalidStatusTransitionError),
+        ("RESTAURANT", "READY", None, True, InvalidStatusTransitionError),
+        ("RESTAURANT", "PICKED_UP", None, True, InvalidStatusTransitionError),
+        ("RESTAURANT", "DELIVERED", None, True, InvalidStatusTransitionError),
+        (
+            "RESTAURANT",
+            "CANCELLED",
+            "RESTAURANT_ACCEPTANCE_TIMEOUT",
+            True,
+            AcceptanceExpiredError,
+        ),
+    ],
+)
+def test_other_rejections_are_refused(
+    role: str,
+    current: str,
+    reason: str | None,
+    is_paid: bool,
+    error: type[ApplicationError],
+) -> None:
+    """Each situation has an explanation of its own.
+
+    Args:
+        role: Who asks.
+        current: Status of the order.
+        reason: Why it was cancelled, if it was.
+        is_paid: Whether the customer has paid.
+        error: The expected refusal.
+    """
+    with pytest.raises(error):
+        check_rejection(
+            ActorRole(role),
+            OrderStatus(current),
+            CancellationReason(reason) if reason else None,
+            is_paid,
         )

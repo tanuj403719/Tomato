@@ -13,15 +13,27 @@ from app.core.sse import HEARTBEAT, format_event
 from app.db.postgres import is_postgres_outage
 from app.exceptions.tracking import TrackingUnavailableError
 from app.models import Order
-from app.models.enums import OrderStatus
+from app.models.enums import OrderStatus, PaymentStatus
 from app.schemas.tracking import StreamClosed, TrackingProblem, TrackingState
 from app.services.orders import OrderService
 from app.services.tracking_gateway import TrackingClient, TrackingGateway
 
 logger = logging.getLogger(__name__)
 
-# After these, nothing about an order changes any more.
-_FINAL_STATUSES = (OrderStatus.DELIVERED, OrderStatus.CANCELLED)
+
+# Decides when a stream has nothing more to tell.
+def is_finished(state: TrackingState) -> bool:
+    """Check whether something about an order can still change by itself.
+
+    A cancelled order is not finished until its refund is. The customer keeps watching,
+    and learns without a click when the money is back.
+
+    Args:
+        state: Newest state of the order.
+    """
+    if state.status is OrderStatus.CANCELLED:
+        return state.payment_status is not PaymentStatus.REFUND_PENDING
+    return state.status is OrderStatus.DELIVERED
 
 
 # Turns the events of one client into text.
@@ -45,7 +57,7 @@ async def stream_events(
     """
     yield format_event("snapshot", first)
     state = first
-    while state.status not in _FINAL_STATUSES:
+    while not is_finished(state):
         remaining = expires_at - time.time()
         if remaining <= 0:
             yield format_event("closed", StreamClosed(reason="token_expired"))
@@ -64,7 +76,7 @@ async def stream_events(
             yield format_event("tracking_unavailable", event)
             continue
         state = event
-        if state.status not in _FINAL_STATUSES:
+        if not is_finished(state):
             yield format_event("tracking_update", state)
     yield format_event("completed", state)
 

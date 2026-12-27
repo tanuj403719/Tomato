@@ -1,0 +1,1035 @@
+{
+  "source": "reports/final_benchmark_results.json",
+  "report": "reports/final_performance_report.md",
+  "machine": {
+    "processor": "Apple M2",
+    "cores": "8",
+    "memory_gib": "8",
+    "system": "macOS 26.5.2",
+    "python": "3.12.12",
+    "low_power_mode": "on"
+  },
+  "runs": [
+    {
+      "id": "expected",
+      "title": "1 order per second: more than an average day",
+      "started_at": "2026-12-27T11:43:58+05:30",
+      "api_processes": 1,
+      "dispatch_workers": 1,
+      "offers_at_once": 1,
+      "stopped_because": [],
+      "rule_violations": 0,
+      "steps": [
+        {
+          "name": "expected",
+          "seconds": 100,
+          "riders": 100,
+          "streams": 50,
+          "orders_per_second": {
+            "planned": 1.0,
+            "created": 0.8
+          },
+          "locations_per_second": {
+            "planned": 20.0,
+            "stored": 20.01
+          },
+          "requests": {
+            "attempted": 4679,
+            "refused_on_purpose": 7,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 81,
+              "p50": 4.88,
+              "p95": 9.75,
+              "p99": 11.85
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 99,
+              "p50": 65.26,
+              "p95": 123.0,
+              "p99": 128.0
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 1930,
+              "p50": 5.07,
+              "p95": 7.84,
+              "p99": 11.2
+            },
+            "POST /api/orders": {
+              "count": 84,
+              "p50": 16.64,
+              "p95": 24.73,
+              "p99": 40.23
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 306,
+              "p50": 13.65,
+              "p95": 24.73,
+              "p99": 32.63
+            },
+            "POST /api/payments/webhook": {
+              "count": 84,
+              "p50": 14.78,
+              "p95": 21.96,
+              "p99": 30.54
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 2001,
+              "p50": 3.28,
+              "p95": 5.38,
+              "p99": 6.56
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 94,
+              "p50": 30.15,
+              "p95": 50.45,
+              "p99": 70.64
+            }
+          }
+        }
+      ],
+      "dispatch": {
+        "ready_to_published": {
+          "count": 88,
+          "p50": 130.0,
+          "p95": 203.3,
+          "p99": 219.8
+        },
+        "ready_to_first_offer": {
+          "count": 88,
+          "p50": 177.1,
+          "p95": 243.1,
+          "p99": 272.3
+        },
+        "ready_to_assigned": {
+          "count": 88,
+          "p50": 4997.8,
+          "p95": 14285.2,
+          "p99": 17373.4
+        }
+      }
+    },
+    {
+      "id": "peak",
+      "title": "3 orders per second: 5 times the average",
+      "started_at": "2026-12-27T11:21:35+05:30",
+      "api_processes": 1,
+      "dispatch_workers": 1,
+      "offers_at_once": 1,
+      "stopped_because": [],
+      "rule_violations": 0,
+      "steps": [
+        {
+          "name": "peak",
+          "seconds": 60,
+          "riders": 500,
+          "streams": 100,
+          "orders_per_second": {
+            "planned": 3,
+            "created": 3.15
+          },
+          "locations_per_second": {
+            "planned": 100.0,
+            "stored": 100.0
+          },
+          "requests": {
+            "attempted": 13643,
+            "refused_on_purpose": 30,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 199,
+              "p50": 4.08,
+              "p95": 7.69,
+              "p99": 9.75
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 225,
+              "p50": 63.98,
+              "p95": 115.9,
+              "p99": 123.0
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 5948,
+              "p50": 3.41,
+              "p95": 5.94,
+              "p99": 10.35
+            },
+            "POST /api/orders": {
+              "count": 201,
+              "p50": 10.77,
+              "p95": 18.74,
+              "p99": 27.3
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 662,
+              "p50": 9.75,
+              "p95": 17.66,
+              "p99": 37.48
+            },
+            "POST /api/payments/webhook": {
+              "count": 202,
+              "p50": 10.98,
+              "p95": 16.64,
+              "p99": 21.53
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 6000,
+              "p50": 1.55,
+              "p95": 2.91,
+              "p99": 5.38
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 206,
+              "p50": 22.4,
+              "p95": 39.0,
+              "p99": 66.56
+            }
+          }
+        }
+      ],
+      "dispatch": {
+        "ready_to_published": {
+          "count": 205,
+          "p50": 119.9,
+          "p95": 216.5,
+          "p99": 223.7
+        },
+        "ready_to_first_offer": {
+          "count": 205,
+          "p50": 168.0,
+          "p95": 254.3,
+          "p99": 274.7
+        },
+        "ready_to_assigned": {
+          "count": 205,
+          "p50": 4737.9,
+          "p95": 14560.7,
+          "p99": 22592.1
+        }
+      }
+    },
+    {
+      "id": "peak, 10 viewers",
+      "title": "The same, while 10 people watch the control center",
+      "started_at": "2026-12-27T11:46:08+05:30",
+      "api_processes": 1,
+      "dispatch_workers": 1,
+      "offers_at_once": 1,
+      "stopped_because": [],
+      "rule_violations": 0,
+      "steps": [
+        {
+          "name": "peak",
+          "seconds": 60,
+          "riders": 500,
+          "streams": 100,
+          "orders_per_second": {
+            "planned": 3,
+            "created": 2.72
+          },
+          "locations_per_second": {
+            "planned": 100.0,
+            "stored": 100.0
+          },
+          "requests": {
+            "attempted": 13915,
+            "refused_on_purpose": 20,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/demo/operations/activity": {
+              "count": 120,
+              "p50": 27.3,
+              "p95": 63.98,
+              "p99": 135.8
+            },
+            "GET /api/demo/operations/orders": {
+              "count": 120,
+              "p50": 23.3,
+              "p95": 53.53,
+              "p99": 128.0
+            },
+            "GET /api/demo/operations/overview": {
+              "count": 120,
+              "p50": 31.36,
+              "p95": 67.89,
+              "p99": 156.0
+            },
+            "GET /api/demo/operations/riders": {
+              "count": 120,
+              "p50": 27.3,
+              "p95": 61.49,
+              "p99": 144.1
+            },
+            "GET /api/demo/operations/workers": {
+              "count": 60,
+              "p50": 6.18,
+              "p95": 8.49,
+              "p99": 9.95
+            },
+            "GET /api/operations/system": {
+              "count": 6,
+              "p50": 12.87,
+              "p95": 15.67,
+              "p99": 15.67
+            },
+            "GET /api/orders/{id}": {
+              "count": 166,
+              "p50": 4.16,
+              "p95": 9.56,
+              "p99": 25.73
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 195,
+              "p50": 59.11,
+              "p95": 115.9,
+              "p99": 130.5
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 5964,
+              "p50": 3.35,
+              "p95": 8.16,
+              "p99": 18.74
+            },
+            "POST /api/orders": {
+              "count": 170,
+              "p50": 10.55,
+              "p95": 21.53,
+              "p99": 41.38
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 549,
+              "p50": 9.75,
+              "p95": 20.69,
+              "p99": 46.61
+            },
+            "POST /api/payments/webhook": {
+              "count": 164,
+              "p50": 10.77,
+              "p95": 22.85,
+              "p99": 50.45
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 6000,
+              "p50": 1.52,
+              "p95": 3.62,
+              "p99": 7.84
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 161,
+              "p50": 21.96,
+              "p95": 42.21,
+              "p99": 60.29
+            }
+          }
+        }
+      ],
+      "dispatch": {
+        "ready_to_published": {
+          "count": 176,
+          "p50": 104.7,
+          "p95": 207.8,
+          "p99": 219.9
+        },
+        "ready_to_first_offer": {
+          "count": 176,
+          "p50": 148.9,
+          "p95": 254.9,
+          "p99": 280.7
+        },
+        "ready_to_assigned": {
+          "count": 176,
+          "p50": 4509.9,
+          "p95": 15642.5,
+          "p99": 16724.6
+        }
+      }
+    },
+    {
+      "id": "higher peak",
+      "title": "6 orders per second: 10 times the average",
+      "started_at": "2026-12-27T11:29:54+05:30",
+      "api_processes": 1,
+      "dispatch_workers": 1,
+      "offers_at_once": 1,
+      "stopped_because": [],
+      "rule_violations": 0,
+      "steps": [
+        {
+          "name": "heavy",
+          "seconds": 60,
+          "riders": 1000,
+          "streams": 300,
+          "orders_per_second": {
+            "planned": 6,
+            "created": 5.93
+          },
+          "locations_per_second": {
+            "planned": 200.0,
+            "stored": 200.0
+          },
+          "requests": {
+            "attempted": 27047,
+            "refused_on_purpose": 62,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 372,
+              "p50": 4.59,
+              "p95": 9.56,
+              "p99": 29.55
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 454,
+              "p50": 62.72,
+              "p95": 120.6,
+              "p99": 152.9
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 11849,
+              "p50": 3.03,
+              "p95": 7.24,
+              "p99": 21.53
+            },
+            "POST /api/orders": {
+              "count": 378,
+              "p50": 10.14,
+              "p95": 22.85,
+              "p99": 77.99
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 1259,
+              "p50": 9.37,
+              "p95": 18.74,
+              "p99": 67.89
+            },
+            "POST /api/payments/webhook": {
+              "count": 366,
+              "p50": 9.95,
+              "p95": 23.77,
+              "p99": 87.83
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 12000,
+              "p50": 1.22,
+              "p95": 2.8,
+              "p99": 18.37
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 369,
+              "p50": 22.4,
+              "p95": 44.8,
+              "p99": 147.0
+            }
+          }
+        }
+      ],
+      "dispatch": {
+        "ready_to_published": {
+          "count": 388,
+          "p50": 129.8,
+          "p95": 215.6,
+          "p99": 232.2
+        },
+        "ready_to_first_offer": {
+          "count": 388,
+          "p50": 177.3,
+          "p95": 266.1,
+          "p99": 297.7
+        },
+        "ready_to_assigned": {
+          "count": 388,
+          "p50": 4852.3,
+          "p95": 15974.2,
+          "p99": 26360.0
+        }
+      }
+    },
+    {
+      "id": "higher peak, 2 API processes",
+      "title": "The same with 2 API processes",
+      "started_at": "2026-12-27T11:36:10+05:30",
+      "api_processes": 2,
+      "dispatch_workers": 1,
+      "offers_at_once": 1,
+      "stopped_because": [],
+      "rule_violations": 0,
+      "steps": [
+        {
+          "name": "heavy",
+          "seconds": 60,
+          "riders": 1000,
+          "streams": 300,
+          "orders_per_second": {
+            "planned": 6,
+            "created": 5.68
+          },
+          "locations_per_second": {
+            "planned": 200.0,
+            "stored": 200.0
+          },
+          "requests": {
+            "attempted": 26977,
+            "refused_on_purpose": 63,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 361,
+              "p50": 4.0,
+              "p95": 7.54,
+              "p99": 10.98
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 422,
+              "p50": 65.26,
+              "p95": 113.6,
+              "p99": 118.2
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 11854,
+              "p50": 3.03,
+              "p95": 6.06,
+              "p99": 12.37
+            },
+            "POST /api/orders": {
+              "count": 360,
+              "p50": 9.37,
+              "p95": 16.32,
+              "p99": 37.48
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 1229,
+              "p50": 8.83,
+              "p95": 14.49,
+              "p99": 23.77
+            },
+            "POST /api/payments/webhook": {
+              "count": 356,
+              "p50": 9.56,
+              "p95": 16.64,
+              "p99": 27.85
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 12000,
+              "p50": 1.24,
+              "p95": 2.3,
+              "p99": 4.69
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 395,
+              "p50": 20.69,
+              "p95": 39.78,
+              "p99": 59.11
+            }
+          }
+        }
+      ],
+      "dispatch": {
+        "ready_to_published": {
+          "count": 377,
+          "p50": 122.4,
+          "p95": 210.7,
+          "p99": 231.5
+        },
+        "ready_to_first_offer": {
+          "count": 377,
+          "p50": 178.8,
+          "p95": 262.2,
+          "p99": 282.7
+        },
+        "ready_to_assigned": {
+          "count": 377,
+          "p50": 4603.0,
+          "p95": 16053.8,
+          "p99": 25471.5
+        }
+      }
+    },
+    {
+      "id": "soak",
+      "title": "10 minutes without a break",
+      "started_at": "2026-12-27T12:23:14+05:30",
+      "api_processes": 1,
+      "dispatch_workers": 1,
+      "offers_at_once": 1,
+      "stopped_because": [],
+      "rule_violations": 0,
+      "steps": [
+        {
+          "name": "third 1",
+          "seconds": 200.0,
+          "riders": 500,
+          "streams": 200,
+          "orders_per_second": {
+            "planned": 3,
+            "created": 2.91
+          },
+          "locations_per_second": {
+            "planned": 100.0,
+            "stored": 100.0
+          },
+          "requests": {
+            "attempted": 45174,
+            "refused_on_purpose": 106,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 612,
+              "p50": 4.08,
+              "p95": 7.24,
+              "p99": 10.98
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 751,
+              "p50": 67.89,
+              "p95": 115.9,
+              "p99": 125.4
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 19684,
+              "p50": 3.41,
+              "p95": 5.83,
+              "p99": 9.95
+            },
+            "POST /api/orders": {
+              "count": 610,
+              "p50": 10.55,
+              "p95": 18.01,
+              "p99": 31.99
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 2250,
+              "p50": 9.75,
+              "p95": 16.32,
+              "p99": 25.73
+            },
+            "POST /api/payments/webhook": {
+              "count": 615,
+              "p50": 10.55,
+              "p95": 18.01,
+              "p99": 32.63
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 20000,
+              "p50": 1.64,
+              "p95": 2.97,
+              "p99": 5.07
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 652,
+              "p50": 21.96,
+              "p95": 33.95,
+              "p99": 50.45
+            }
+          }
+        },
+        {
+          "name": "third 2",
+          "seconds": 200.0,
+          "riders": 500,
+          "streams": 200,
+          "orders_per_second": {
+            "planned": 3,
+            "created": 2.78
+          },
+          "locations_per_second": {
+            "planned": 100.0,
+            "stored": 100.0
+          },
+          "requests": {
+            "attempted": 44989,
+            "refused_on_purpose": 88,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 579,
+              "p50": 4.08,
+              "p95": 7.54,
+              "p99": 10.98
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 711,
+              "p50": 69.25,
+              "p95": 118.2,
+              "p99": 128.0
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 19702,
+              "p50": 3.77,
+              "p95": 6.31,
+              "p99": 10.98
+            },
+            "POST /api/orders": {
+              "count": 576,
+              "p50": 10.77,
+              "p95": 17.66,
+              "p99": 38.23
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 2214,
+              "p50": 9.95,
+              "p95": 17.32,
+              "p99": 36.03
+            },
+            "POST /api/payments/webhook": {
+              "count": 593,
+              "p50": 10.77,
+              "p95": 18.74,
+              "p99": 30.15
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 20001,
+              "p50": 1.64,
+              "p95": 3.03,
+              "p99": 5.38
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 613,
+              "p50": 21.53,
+              "p95": 36.03,
+              "p99": 66.56
+            }
+          }
+        },
+        {
+          "name": "third 3",
+          "seconds": 200.0,
+          "riders": 500,
+          "streams": 200,
+          "orders_per_second": {
+            "planned": 3,
+            "created": 2.95
+          },
+          "locations_per_second": {
+            "planned": 100.0,
+            "stored": 100.0
+          },
+          "requests": {
+            "attempted": 45358,
+            "refused_on_purpose": 83,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 609,
+              "p50": 4.24,
+              "p95": 7.84,
+              "p99": 14.2
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 751,
+              "p50": 63.98,
+              "p95": 115.9,
+              "p99": 120.6
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 19681,
+              "p50": 3.84,
+              "p95": 6.43,
+              "p99": 12.12
+            },
+            "POST /api/orders": {
+              "count": 633,
+              "p50": 10.55,
+              "p95": 18.74,
+              "p99": 30.15
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 2388,
+              "p50": 9.75,
+              "p95": 17.32,
+              "p99": 40.57
+            },
+            "POST /api/payments/webhook": {
+              "count": 624,
+              "p50": 10.55,
+              "p95": 18.37,
+              "p99": 49.46
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 20000,
+              "p50": 1.64,
+              "p95": 3.03,
+              "p99": 5.71
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 672,
+              "p50": 21.11,
+              "p95": 34.63,
+              "p99": 69.25
+            }
+          }
+        }
+      ],
+      "dispatch": {
+        "ready_to_published": {
+          "count": 1741,
+          "p50": 119.1,
+          "p95": 216.6,
+          "p99": 226.7
+        },
+        "ready_to_first_offer": {
+          "count": 1741,
+          "p50": 160.5,
+          "p95": 251.5,
+          "p99": 278.1
+        },
+        "ready_to_assigned": {
+          "count": 1741,
+          "p50": 4843.2,
+          "p95": 15533.4,
+          "p99": 23955.2
+        }
+      }
+    },
+    {
+      "id": "stress",
+      "title": "Until something gives way",
+      "started_at": "2026-12-27T11:58:26+05:30",
+      "api_processes": 1,
+      "dispatch_workers": 1,
+      "offers_at_once": 1,
+      "stopped_because": [
+        "p95 of POST /api/riders/{id}/offers/{id}/accept is 1273 ms"
+      ],
+      "rule_violations": 0,
+      "steps": [
+        {
+          "name": "step 1",
+          "seconds": 15,
+          "riders": 500,
+          "streams": 125,
+          "orders_per_second": {
+            "planned": 3,
+            "created": 2.8
+          },
+          "locations_per_second": {
+            "planned": 100.0,
+            "stored": 99.99
+          },
+          "requests": {
+            "attempted": 3269,
+            "refused_on_purpose": 10,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 41,
+              "p50": 4.33,
+              "p95": 6.69,
+              "p99": 7.83
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 51,
+              "p50": 69.25,
+              "p95": 115.9,
+              "p99": 119.8
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 1449,
+              "p50": 3.55,
+              "p95": 6.83,
+              "p99": 16.98
+            },
+            "POST /api/orders": {
+              "count": 47,
+              "p50": 12.12,
+              "p95": 24.25,
+              "p99": 36.03
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 103,
+              "p50": 11.65,
+              "p95": 18.74,
+              "p99": 30.75
+            },
+            "POST /api/payments/webhook": {
+              "count": 40,
+              "p50": 11.65,
+              "p95": 17.32,
+              "p99": 30.15
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 1500,
+              "p50": 1.67,
+              "p95": 3.09,
+              "p99": 6.96
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 38,
+              "p50": 26.24,
+              "p95": 43.06,
+              "p99": 52.48
+            }
+          }
+        },
+        {
+          "name": "step 2",
+          "seconds": 15,
+          "riders": 1000,
+          "streams": 250,
+          "orders_per_second": {
+            "planned": 6,
+            "created": 5.76
+          },
+          "locations_per_second": {
+            "planned": 200.0,
+            "stored": 199.97
+          },
+          "requests": {
+            "attempted": 6798,
+            "refused_on_purpose": 16,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 90,
+              "p50": 4.42,
+              "p95": 11.2,
+              "p99": 27.3
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 231,
+              "p50": 100.9,
+              "p95": 168.8,
+              "p99": 179.2
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 2925,
+              "p50": 3.09,
+              "p95": 6.69,
+              "p99": 15.38
+            },
+            "POST /api/orders": {
+              "count": 95,
+              "p50": 10.14,
+              "p95": 18.74,
+              "p99": 40.28
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 236,
+              "p50": 9.19,
+              "p95": 18.74,
+              "p99": 39.0
+            },
+            "POST /api/payments/webhook": {
+              "count": 92,
+              "p50": 10.14,
+              "p95": 16.0,
+              "p99": 34.38
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 3055,
+              "p50": 1.29,
+              "p95": 6.31,
+              "p99": 9.75
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 74,
+              "p50": 21.96,
+              "p95": 38.23,
+              "p99": 73.29
+            }
+          }
+        },
+        {
+          "name": "step 3",
+          "seconds": 15,
+          "riders": 1500,
+          "streams": 375,
+          "orders_per_second": {
+            "planned": 9,
+            "created": 9.49
+          },
+          "locations_per_second": {
+            "planned": 300.0,
+            "stored": 299.44
+          },
+          "requests": {
+            "attempted": 10230,
+            "refused_on_purpose": 36,
+            "failed": 0
+          },
+          "endpoints": {
+            "GET /api/orders/{id}": {
+              "count": 151,
+              "p50": 11.65,
+              "p95": 623.8,
+              "p99": 908.8
+            },
+            "GET /api/orders/{id}/track (until the snapshot)": {
+              "count": 307,
+              "p50": 205.8,
+              "p95": 1520.8,
+              "p99": 2446.1
+            },
+            "GET /api/riders/{id}/offers": {
+              "count": 4391,
+              "p50": 8.16,
+              "p95": 331.0,
+              "p99": 927.0
+            },
+            "POST /api/orders": {
+              "count": 160,
+              "p50": 59.11,
+              "p95": 611.6,
+              "p99": 1107.8
+            },
+            "POST /api/orders/{id}/status": {
+              "count": 375,
+              "p50": 24.25,
+              "p95": 839.6,
+              "p99": 1223.1
+            },
+            "POST /api/payments/webhook": {
+              "count": 146,
+              "p50": 23.77,
+              "p95": 760.4,
+              "p99": 1152.6
+            },
+            "POST /api/riders/{id}/location": {
+              "count": 4586,
+              "p50": 8.49,
+              "p95": 56.81,
+              "p99": 205.8
+            },
+            "POST /api/riders/{id}/offers/{id}/accept": {
+              "count": 114,
+              "p50": 111.4,
+              "p95": 1272.5,
+              "p99": 1377.4
+            }
+          }
+        }
+      ],
+      "dispatch": {
+        "ready_to_published": {
+          "count": 300,
+          "p50": 138.6,
+          "p95": 235.8,
+          "p99": 254.3
+        },
+        "ready_to_first_offer": {
+          "count": 300,
+          "p50": 203.9,
+          "p95": 297.1,
+          "p99": 332.5
+        },
+        "ready_to_assigned": {
+          "count": 300,
+          "p50": 5287.9,
+          "p95": 16566.5,
+          "p99": 25336.5
+        }
+      }
+    }
+  ]
+}

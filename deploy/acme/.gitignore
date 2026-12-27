@@ -1,0 +1,3 @@
+# Files with which Let's Encrypt checks that the domain belongs to us. They are temporary.
+*
+!.gitignore

@@ -1,4 +1,4 @@
-"""Lets riders compete on purpose while normal traffic is running."""
+"""Lets riders and restaurants compete on purpose while normal traffic is running."""
 
 import asyncio
 import random
@@ -11,7 +11,7 @@ from typing import Any
 
 import asyncpg
 
-from load_testing.api import ACCEPT, SET_STATUS, Api
+from load_testing.api import ACCEPT, REJECT, SET_STATUS, Api
 from load_testing.checks import count_orders, find_violations
 from load_testing.metrics import Recorder
 from load_testing.monitor import Monitor
@@ -21,6 +21,9 @@ from load_testing.site import Site
 from load_testing.workload import Simulation
 
 _PARALLEL = 3
+# How long a restaurant can accept an order here. Two minutes would allow only a few
+# rounds. The restaurants of the normal traffic answer within a second.
+_ACCEPTANCE_SECONDS = 5
 
 
 # Counts results and surprises of all races.
@@ -177,6 +180,84 @@ async def race_against_expiry(
                 break
 
 
+# Race 4: answering at the very end of the time to accept.
+async def race_against_timeout(
+    site: Site, results: RaceResults, clock_difference: float
+) -> None:
+    """Accept or reject orders within 50 ms before or after their deadline.
+
+    Every answer is sent twice. At the same moment, the worker cancels the orders that
+    are overdue. In the end, each order is either accepted, or cancelled with its money
+    back. ``find_violations`` looks for double refunds.
+
+    Args:
+        site: Site with a restaurant.
+        results: Where to count.
+        clock_difference: Seconds that PostgreSQL's clock is ahead of ours.
+    """
+    counts = results.counts["restaurants answer at the deadline, +/- 50 ms"]
+    api, restaurant = site.api, site.restaurant
+    orders = await asyncio.gather(*(site.make_paid_order() for _ in range(6)))
+    counts["rounds"] += 1
+
+    # Reads an order.
+    async def read(order_id: str) -> dict[str, Any]:
+        """Return the order as its restaurant sees it.
+
+        Args:
+            order_id: The order.
+        """
+        answer = await api.get_order(restaurant, order_id)
+        assert answer is not None and answer.status == 200
+        return answer.json()
+
+    # Plays the restaurant for one order.
+    async def play(number: int, order_id: str) -> None:
+        """Answer close to the deadline, and wait for the final state.
+
+        Args:
+            number: Even numbers accept, odd ones reject.
+            order_id: The order.
+        """
+        order = await read(order_id)
+        deadline = datetime.fromisoformat(order["acceptance_deadline"]).timestamp()
+        remaining = deadline - clock_difference - time.time()
+        await asyncio.sleep(remaining + random.uniform(-0.05, 0.05))
+        is_accepting = number % 2 == 0
+        answers = await asyncio.gather(
+            *(
+                api.set_status(restaurant, order_id, "ACCEPTED", expected=(409,))
+                if is_accepting
+                else api.reject(restaurant, order_id, expected=(409,))
+                for _ in range(2)
+            )
+        )
+        won = {answer is not None and answer.status == 200 for answer in answers}
+        results.expect(len(won) == 1, "two copies of an answer got different results")
+        # The refund follows a moment later.
+        async with asyncio.timeout(30):
+            while (order := await read(order_id))["payment_status"] not in (
+                "REFUNDED",
+                "SUCCEEDED",
+            ) or order["status"] == "PLACED":
+                await asyncio.sleep(0.1)
+        if is_accepting and True in won:
+            expected = ("ACCEPTED", None)
+            counts["accepted in time"] += 1
+        elif True in won:
+            expected = ("CANCELLED", "RESTAURANT_REJECTED")
+            counts["rejected in time"] += 1
+        else:
+            expected = ("CANCELLED", "RESTAURANT_ACCEPTANCE_TIMEOUT")
+            counts["too late"] += 1
+        results.expect(
+            (order["status"], order["cancellation_reason"]) == expected,
+            "an order did not end as its restaurant was told",
+        )
+
+    await asyncio.gather(*(play(*item) for item in enumerate(orders)))
+
+
 # Runs all races beside normal traffic.
 async def run_races(options: Options, seconds: float) -> dict[str, Any]:
     """Repeat every race until the time is over, while other orders are delivered.
@@ -189,7 +270,11 @@ async def run_races(options: Options, seconds: float) -> dict[str, Any]:
     profile: Profile = base.replace(stages=(Stage("traffic", seconds, 3, 300, 50),))
     options = replace(
         options,
-        settings=dict(options.settings) | {"dispatch_offer_batch_size": _PARALLEL},
+        settings=dict(options.settings)
+        | {
+            "dispatch_offer_batch_size": _PARALLEL,
+            "restaurant_acceptance_timeout_seconds": _ACCEPTANCE_SECONDS,
+        },
     )
     # The races have a client of their own, so their conflicts are counted apart.
     traffic, contest, results = Recorder(), Recorder(), RaceResults()
@@ -211,6 +296,8 @@ async def run_races(options: Options, seconds: float) -> dict[str, Any]:
                 (1, 1, lambda site: race_for_capacity(site, results)),
                 (15, 3, lambda site: race_against_expiry(site, results, difference)),
                 (15, 3, lambda site: race_against_expiry(site, results, difference)),
+                (1, 1, lambda site: race_against_timeout(site, results, difference)),
+                (1, 1, lambda site: race_against_timeout(site, results, difference)),
             ]
             monitor = Monitor(
                 bench.monitor_database, bench.redis, bench.settings, dict, dict
@@ -257,7 +344,9 @@ async def run_races(options: Options, seconds: float) -> dict[str, Any]:
         "seconds": seconds,
         "races": {name: dict(counts) for name, counts in results.counts.items()},
         "surprises": dict(results.surprises),
-        "race_requests": {name: conflicts[name] for name in (ACCEPT, SET_STATUS)},
+        "race_requests": {
+            name: conflicts[name] for name in (ACCEPT, SET_STATUS, REJECT)
+        },
         "traffic_requests": traffic.summary("traffic", seconds)["requests"],
         "orders": orders,
         "correctness": {

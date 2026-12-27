@@ -14,7 +14,7 @@ an old state after a newer one.
 import asyncio
 import logging
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -26,9 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.retry import calculate_retry_delay
+from app.exceptions.limits import TooManyStreamsError
 from app.exceptions.tracking import TrackingUnavailableError
 from app.models import Order
 from app.models.enums import OrderStatus
+from app.repositories.demo_scopes import DemoScopeRepository
 from app.repositories.orders import OrderRepository
 from app.repositories.rider_locations import RiderLocationRepository, RiderPosition
 from app.repositories.tracking_pubsub import (
@@ -123,10 +125,13 @@ class _TrackedOrder:
     """What the gateway remembers about one order.
 
     Attributes:
+        demo_session_id: Demonstration the order belongs to, or None. It never
+            changes, and says where the position of the rider is stored.
         rider_id: Rider whose channel we follow for this order.
         clients: All streams of this order, for example from several browser tabs.
     """
 
+    demo_session_id: uuid.UUID | None = None
     rider_id: uuid.UUID | None = None
     clients: set[TrackingClient] = field(default_factory=set)
 
@@ -168,6 +173,8 @@ class TrackingGateway:
         self._have_channels_changed = False
         self._dirty: set[uuid.UUID] = set()
         self._stream_count = 0
+        # Demonstration -> its open streams. Without an entry, there are none.
+        self._demo_streams: Counter[uuid.UUID] = Counter()
         self._is_closing = False
         # Wake the tasks up, so that they need not ask again and again.
         self._has_orders = asyncio.Event()
@@ -216,17 +223,24 @@ class TrackingGateway:
         Raises:
             TrackingUnavailableError: If there are too many streams, or the
                 process is about to stop.
+            TooManyStreamsError: If the demonstration of the order has too many.
         """
         if self._is_closing:
             raise TrackingUnavailableError
         if self._stream_count >= self._settings.tracking_max_streams:
             logger.warning("Too many tracking streams")
             raise TrackingUnavailableError
+        demo_session_id = order.demo_session_id
+        if demo_session_id is not None:
+            # One visitor must not use up the streams of everybody.
+            if self._demo_streams[demo_session_id] >= self._settings.demo_max_streams:
+                raise TooManyStreamsError
+            self._demo_streams[demo_session_id] += 1
 
         client = TrackingClient(order.id)
         tracked = self._orders.get(order.id)
         if tracked is None:
-            tracked = self._orders[order.id] = _TrackedOrder()
+            tracked = self._orders[order.id] = _TrackedOrder(demo_session_id)
             self._follow(order_channel(self._prefix, order.id), order.id)
             self._follow_rider(order.id, tracked, find_visible_rider(order))
         tracked.clients.add(client)
@@ -249,6 +263,11 @@ class TrackingGateway:
             return
         tracked.clients.remove(client)
         self._stream_count -= 1
+        if tracked.demo_session_id is not None:
+            self._demo_streams[tracked.demo_session_id] -= 1
+            # Forgets demonstrations without streams, so the list cannot grow forever.
+            if not self._demo_streams[tracked.demo_session_id]:
+                del self._demo_streams[tracked.demo_session_id]
         if tracked.clients:
             return
         self._follow_rider(client.order_id, tracked, None)
@@ -358,14 +377,14 @@ class TrackingGateway:
                     if self._have_channels_changed:
                         self._have_channels_changed = False
                         await subscription.listen_to(self._channels)
-                    notification = await subscription.receive(_LISTEN_SECONDS)
-                    if notification is None:
+                    channel = await subscription.receive(_LISTEN_SECONDS)
+                    if channel is None:
                         continue
                     failures = 0
-                    # A confirmation counts as well. What happened before it was
-                    # not announced to us, so now is the time to look.
-                    self._mark(self._channels.get(notification.channel, ()))
-            except Exception as error:
+                    self._mark(self._channels.get(channel, ()))
+            # Whatever went wrong: without this task, nobody would be told about changes
+            # any more. It is logged, and a new connection is tried.
+            except Exception as error:  # noqa: BLE001
                 failures += 1
                 self._log_failure("Tracking listener failed", error)
             finally:
@@ -395,7 +414,8 @@ class TrackingGateway:
                 continue
             try:
                 await self._refresh_orders(order_ids)
-            except Exception as error:
+            # Whatever went wrong: this task serves all customers, so it must go on.
+            except Exception as error:  # noqa: BLE001
                 self._log_failure("Tracking states not loaded", error)
                 for order_id in order_ids:
                     self._deliver(order_id, TrackingProblem())
@@ -413,18 +433,33 @@ class TrackingGateway:
         Args:
             order_ids: Orders to read.
         """
-        riders = {
-            order_id: tracked.rider_id
-            for order_id in order_ids
-            if (tracked := self._orders.get(order_id)) is not None
-        }
-        positions = await self._find_positions(set(riders.values()) - {None})
+        riders = {}
+        scopes: defaultdict[uuid.UUID | None, set[uuid.UUID]] = defaultdict(set)
+        for order_id in order_ids:
+            if (tracked := self._orders.get(order_id)) is not None:
+                riders[order_id] = tracked.rider_id
+                if tracked.rider_id is not None:
+                    scopes[tracked.demo_session_id].add(tracked.rider_id)
+        positions = await self._find_positions(scopes)
         # The connection goes back to the pool at the end of this block. While the
         # streams wait, they use none.
         async with asyncio.timeout(self._timeout), self._session_factory() as session:
             orders = await OrderRepository(session).find_orders(list(riders))
+            demos = {order.demo_session_id for order in orders} - {None}
+            running = (
+                await DemoScopeRepository(session).find_active(demos)
+                if demos
+                else frozenset()
+            )
 
         for order in orders:
+            if order.demo_session_id is not None and (
+                order.demo_session_id not in running
+            ):
+                # The token stopped being valid together with the demonstration, so
+                # the stream that was opened with it ends as well.
+                self._deliver(order.id, StreamClosed(reason="token_expired"))
+                continue
             # The last client may have left while we were reading.
             tracked = self._orders.get(order.id)
             if tracked is None:
@@ -440,22 +475,29 @@ class TrackingGateway:
 
     # Reads where riders are.
     async def _find_positions(
-        self, rider_ids: set[uuid.UUID]
+        self, scopes: Mapping[uuid.UUID | None, set[uuid.UUID]]
     ) -> Mapping[uuid.UUID, RiderPosition] | None:
         """Look up positions, but do not fail without Redis.
 
         Args:
-            rider_ids: Riders to look up.
+            scopes: Riders to look up, grouped by demonstration. Ordinary riders have
+                the key None. Each group is stored separately and needs a round trip.
 
         Returns:
             The known positions, or None if Redis cannot be asked. The status of
             the order is still worth showing.
         """
-        if not rider_ids:
-            return {}
+        positions: dict[uuid.UUID, RiderPosition] = {}
         try:
             async with asyncio.timeout(self._timeout):
-                return await self._locations.find_many(list(rider_ids))
+                for group in await asyncio.gather(
+                    *(
+                        self._locations.for_scope(scope).find_many(list(rider_ids))
+                        for scope, rider_ids in scopes.items()
+                    )
+                ):
+                    positions |= group
+            return positions
         except (RedisError, OSError) as error:  # TimeoutError is an OSError.
             self._log_failure("Rider positions not loaded", error)
             return None

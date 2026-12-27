@@ -12,6 +12,7 @@ from app.controllers.riders import (
 )
 from app.core.security import Actor, ActorRole
 from app.dependencies.auth import require_role
+from app.dependencies.limits import limit_acceptances, limit_locations
 from app.dependencies.riders import (
     get_offer_acceptance_controller,
     get_rider_controller,
@@ -23,9 +24,41 @@ from app.schemas.riders import (
     RiderLocationRequest,
     RiderLocationResponse,
     RiderOfferResponse,
+    RiderStatusResponse,
 )
 
 router = APIRouter(prefix="/api/riders", tags=["Riders"])
+
+
+# Handles GET /api/riders/{rider_id}.
+@router.get(
+    "/{rider_id}",
+    responses={
+        status.HTTP_401_UNAUTHORIZED: {
+            "model": ErrorResponse,
+            "description": "The token is missing, invalid or expired",
+        },
+        status.HTTP_403_FORBIDDEN: {
+            "model": ErrorResponse,
+            "description": "The caller is not this rider",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "model": ErrorResponse,
+            "description": "The rider does not exist",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "model": ErrorResponse,
+            "description": "Nobody can say right now whether the rider is online",
+        },
+    },
+)
+async def get_rider_status(
+    rider_id: uuid.UUID,
+    rider: Annotated[Actor, Depends(require_role(ActorRole.RIDER))],
+    controller: Annotated[RiderController, Depends(get_rider_controller)],
+) -> RiderStatusResponse:
+    """Return how many orders the authenticated rider carries, and their presence."""
+    return await controller.get_status(rider, rider_id)
 
 
 # Handles POST /api/riders/{rider_id}/location.
@@ -53,7 +86,7 @@ router = APIRouter(prefix="/api/riders", tags=["Riders"])
 async def update_rider_location(
     rider_id: uuid.UUID,
     body: RiderLocationRequest,
-    rider: Annotated[Actor, Depends(require_role(ActorRole.RIDER))],
+    rider: Annotated[Actor, Depends(limit_locations)],
     controller: Annotated[RiderController, Depends(get_rider_controller)],
 ) -> RiderLocationResponse:
     """Report the authenticated rider's current location.
@@ -122,7 +155,7 @@ async def list_rider_offers(
 async def accept_rider_offer(
     rider_id: uuid.UUID,
     offer_id: uuid.UUID,
-    rider: Annotated[Actor, Depends(require_role(ActorRole.RIDER))],
+    rider: Annotated[Actor, Depends(limit_acceptances)],
     controller: Annotated[
         OfferAcceptanceController, Depends(get_offer_acceptance_controller)
     ],

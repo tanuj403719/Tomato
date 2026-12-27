@@ -1,0 +1,15 @@
+{
+  // This file only points to the real configurations. The website runs in a browser, the tools
+  // run in Node.js, and tests use both. So each of them gets different built-in types.
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.app.json" },
+    { "path": "./tsconfig.test.json" },
+    { "path": "./tsconfig.node.json" },
+    { "path": "./tsconfig.e2e.json" }
+  ],
+  // Repeated here because the shadcn/ui command line tool reads only this file.
+  "compilerOptions": {
+    "paths": { "@/*": ["./src/*"] }
+  }
+}

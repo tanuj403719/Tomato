@@ -1,0 +1,239 @@
+# The complete system for a public server: one computer, every program in a container of its own.
+# The step-by-step instructions are in deploy/README.md. In short:
+#
+#   docker compose --env-file .env.production -f compose.production.yaml up -d --build --wait
+#
+# For development, compose.yaml stays as it is. The two share nothing: this file has a name of its
+# own (below), and therefore its own containers, networks and volumes.
+#
+#   Internet -> web (Nginx) -> api -> postgres, redis <- publisher, worker
+#
+# ${NAME} is read from .env.production. ${NAME:?message} stops with that message if it is missing.
+name: tomato-live-production
+
+# Parts that several containers have in common. "&name" gives a part a name, "*name" uses it, and
+# "<<" copies it into another one.
+
+# Old lines are deleted. Otherwise the logs would fill the disk some day, and PostgreSQL would stop.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+# All Python programs use the same image. Only their commands differ.
+x-backend: &backend
+  build: .
+  image: tomato-live-backend
+  # Start it again after a crash and after a restart of the computer, but not if we have stopped it.
+  restart: unless-stopped
+  # Every setting of .env.example can be written into this file.
+  env_file: .env.production
+  # These values win over the file. They must not be changed by mistake.
+  environment: &backend-environment
+    APP_ENV: production
+    APP_DEBUG: "false"
+    EVAL_API_ENABLED: "false"
+    DATABASE_URL: postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}@postgres:5432/tomato_live
+    REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.production}@redis:6379/0
+    # Only Nginx is in this network, so only Nginx may say for whom it asks.
+    TRUSTED_PROXIES: ${FRONT_SUBNET:-172.30.250.0/28}
+    WORKER_ALIVE_FILE: /tmp/alive
+  networks: [back]
+  # Even if somebody could run code inside, there is little to do there: no file of the program can
+  # be changed, and no right of an administrator can be obtained.
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # Passes signals on and removes finished child processes, such as those of the health checks.
+  init: true
+  # A program with a memory leak is restarted, instead of taking the memory from PostgreSQL.
+  mem_limit: 512m
+  logging: *logging
+
+# The workers renew the date of a file with every sign of life.
+x-worker-health: &worker-health
+  test: ["CMD-SHELL", "test -n \"$$(find /tmp/alive -mmin -1)\""]
+  interval: 15s
+  timeout: 5s
+  retries: 3
+  start_period: 30s
+  start_interval: 1s
+
+services:
+  # Runs first, and ends. If a setting is missing or unsafe, nothing else starts.
+  check:
+    <<: *backend
+    command: ["python", "-m", "app.commands.check_settings"]
+    restart: "no"
+
+  postgres:
+    image: postgres:16.16
+    restart: unless-stopped
+    depends_on:
+      check: {condition: service_completed_successfully}
+    environment:
+      # The administrator loses this password at the first start, see create_application.sql.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres:/docker-entrypoint-initdb.d:ro
+    # No "ports": nobody can reach it from outside.
+    networks: [back]
+    # An orphan of a health check or of a command must not restart PostgreSQL, see compose.yaml.
+    init: true
+    healthcheck:
+      # As in compose.yaml: over TCP, because during the very first start a temporary server
+      # listens only on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "tomato", "-d", "tomato_live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 1s
+    # Time for writing everything to the disk before the container is stopped by force.
+    stop_grace_period: 60s
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    logging: *logging
+
+  redis:
+    image: redis:8.12.2-alpine
+    restart: unless-stopped
+    depends_on:
+      check: {condition: service_completed_successfully}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    # appendonly: write every change to the disk, once per second, so waiting work survives a
+    # restart. noeviction: when the memory is full, refuse new data, instead of silently deleting
+    # work that nobody has done yet. The publisher then simply tries again later.
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --appendfsync everysec --maxmemory 256mb
+        --maxmemory-policy noeviction --requirepass "$$REDISCLI_AUTH"
+    volumes:
+      - redis_data:/data
+    networks: [back]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+    stop_grace_period: 30s
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    logging: *logging
+
+  # Brings the tables to the version that this release needs, and ends. If they are up to date, it
+  # changes nothing. Make a backup before every update, see deploy/README.md.
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  api:
+    <<: *backend
+    networks: [front, back]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      # Healthy means that PostgreSQL and Redis can be used as well.
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          from http.client import HTTPConnection
+          connection = HTTPConnection("127.0.0.1", 8000, timeout=4)
+          connection.request("GET", "/health")
+          raise SystemExit(connection.getresponse().status != 200)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+    # Every live connection needs an open file. Some systems allow only 1024 by default.
+    ulimits:
+      nofile: 16384
+    stop_grace_period: 20s
+
+  publisher:
+    <<: *backend
+    command: ["python", "-m", "app.workers.outbox_publisher"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck: *worker-health
+    # Current work is finished first. Work that is cut off is done by the next worker.
+    stop_grace_period: 30s
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.workers.dispatch_worker"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck: *worker-health
+    stop_grace_period: 30s
+
+  # The only container that can be reached from outside.
+  web:
+    build:
+      context: frontend
+      args:
+        VITE_MAP_TILE_URL: ${VITE_MAP_TILE_URL:-}
+        VITE_MAP_ATTRIBUTION: ${VITE_MAP_ATTRIBUTION:-}
+    image: tomato-live-web
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/certificates:/etc/nginx/certificates:ro
+      - ./deploy/acme:/var/www/acme:ro
+    networks: [front]
+    healthcheck:
+      # -k: the certificate belongs to the domain, not to 127.0.0.1.
+      test: ["CMD", "curl", "-kfsS", "-o", "/dev/null", "https://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    read_only: true
+    tmpfs: [/run, /var/cache/nginx]
+    # Nginx starts as administrator, because only that one may read the private key. It then
+    # answers requests in processes without rights. For that, it needs just these permissions.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      nofile: 16384
+    stop_grace_period: 15s
+    mem_limit: 128m
+    logging: *logging
+
+networks:
+  # Nginx and the API. The addresses are fixed, because the API trusts this network.
+  front:
+    ipam:
+      config:
+        - subnet: ${FRONT_SUBNET:-172.30.250.0/28}
+  # The API, the workers and the databases. "internal": no way in from the internet, and no way
+  # out either.
+  back:
+    internal: true
+
+# Data that outlives every container. "docker compose down" keeps it, "down --volumes" deletes it.
+volumes:
+  postgres_data:
+  redis_data:

@@ -31,8 +31,8 @@ class OrderStatus(StrEnum):
     - READY: the food is prepared; the rider search can begin.
     - PICKED_UP: the assigned rider collected the food.
     - DELIVERED: the customer received the food.
-    - CANCELLED: the order was stopped. Who may cancel, and until which stage,
-      is not decided yet.
+    - CANCELLED: the restaurant rejected the paid order, or did not accept it in time.
+      This is only possible from PLACED. Once accepted, an order cannot be cancelled.
     """
 
     PLACED = "PLACED"
@@ -52,9 +52,12 @@ class DispatchStatus(StrEnum):
       look again.
     - OFFER_PENDING: at least one rider was asked and can still accept.
     - ASSIGNED: a rider accepted. The food is still READY, or PICKED_UP.
-    - FAILED: not used. Finding nobody is temporary, so the search continues.
+    - FAILED: the search ended without a rider, because the demonstration to which
+      the order belongs is over. Otherwise, finding nobody is only temporary, and the
+      search continues.
     - COMPLETED: the order was delivered.
-    - CANCELLED: not used yet.
+    - CANCELLED: the order was cancelled before the search began. Nobody ever looks for
+      a rider for it.
     """
 
     NOT_STARTED = "NOT_STARTED"
@@ -66,12 +69,71 @@ class DispatchStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
-# Lists whether an order has been paid for.
+# Lists where the money of an order is.
 class PaymentStatus(StrEnum):
-    """Payment state of an order, independent of its preparation."""
+    """Payment state of an order.
+
+    PENDING -> SUCCEEDED, and only if the order is cancelled afterwards:
+    SUCCEEDED -> REFUND_PENDING -> REFUNDED, or REFUND_FAILED.
+
+    - PENDING: nobody has paid yet.
+    - SUCCEEDED: the customer has paid, and we keep the money for the food.
+    - REFUND_PENDING: the order was cancelled. The money has to go back, and a worker
+      takes care of it. Nothing has been given back yet.
+    - REFUNDED: the payment system confirmed that the customer has the money again.
+    - REFUND_FAILED: all automatic attempts have failed. The customer still has to get
+      the money, and a person must look at it. See ``app/commands/retry_refunds.py``.
+    """
 
     PENDING = "PENDING"
     SUCCEEDED = "SUCCEEDED"
+    REFUND_PENDING = "REFUND_PENDING"
+    REFUNDED = "REFUNDED"
+    REFUND_FAILED = "REFUND_FAILED"
+
+
+# Lists why an order was cancelled.
+class CancellationReason(StrEnum):
+    """Who or what stopped a paid order.
+
+    - RESTAURANT_REJECTED: the restaurant said that it cannot prepare the order.
+    - RESTAURANT_ACCEPTANCE_TIMEOUT: the restaurant did not answer until the deadline.
+    """
+
+    RESTAURANT_REJECTED = "RESTAURANT_REJECTED"
+    RESTAURANT_ACCEPTANCE_TIMEOUT = "RESTAURANT_ACCEPTANCE_TIMEOUT"
+
+
+# Lists what a restaurant can say when it rejects an order.
+class RejectionReason(StrEnum):
+    """Why a restaurant cannot prepare an order.
+
+    The list is fixed on purpose. The customer reads the reason, so a free text could
+    contain insults or private data, and nobody could count the reasons.
+    """
+
+    ITEM_UNAVAILABLE = "ITEM_UNAVAILABLE"
+    KITCHEN_TOO_BUSY = "KITCHEN_TOO_BUSY"
+    RESTAURANT_CLOSED = "RESTAURANT_CLOSED"
+    TECHNICAL_PROBLEM = "TECHNICAL_PROBLEM"
+
+
+# Lists what can happen to a refund.
+class RefundEventType(StrEnum):
+    """One step in the history of a refund.
+
+    - REQUESTED: the order was cancelled, and the refund was written down with it.
+    - ATTEMPT_FAILED: the payment system did not confirm it. It is tried again.
+    - SUCCEEDED: the customer has the money again. Possible only once per refund.
+    - GAVE_UP: the last automatic attempt has failed.
+    - RETRY_REQUESTED: a person started the attempts again after GAVE_UP.
+    """
+
+    REQUESTED = "REQUESTED"
+    ATTEMPT_FAILED = "ATTEMPT_FAILED"
+    SUCCEEDED = "SUCCEEDED"
+    GAVE_UP = "GAVE_UP"
+    RETRY_REQUESTED = "RETRY_REQUESTED"
 
 
 # Lists the possible outcomes of offering an order to a rider.

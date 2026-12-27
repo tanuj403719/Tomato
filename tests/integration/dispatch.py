@@ -74,16 +74,18 @@ async def add_ready_order(engine: AsyncEngine, **overrides: Any) -> DispatchMess
 
 
 # Saves an order whose message was already received.
-async def add_job(engine: AsyncEngine) -> uuid.UUID:
+async def add_job(engine: AsyncEngine, **overrides: Any) -> uuid.UUID:
     """Create a READY order with a dispatch job that is due.
 
     Args:
         engine: Engine connected to the test database.
+        **overrides: Order values that replace the defaults.
 
     Returns:
         ID of the order.
     """
-    message = await add_ready_order(engine, dispatch_status=DispatchStatus.SEARCHING)
+    values = {"dispatch_status": DispatchStatus.SEARCHING} | overrides
+    message = await add_ready_order(engine, **values)
     async with AsyncSession(engine) as session, session.begin():
         session.add(DispatchJob(order_id=message.order_id, event_id=message.event_id))
     return message.order_id

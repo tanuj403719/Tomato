@@ -84,9 +84,9 @@ async def seconds_until_available(engine: AsyncEngine, event_id: uuid.UUID) -> f
     """
     async with AsyncSession(engine) as session:
         return await session.scalar(
-            select(
-                func.extract("epoch", OutboxEvent.available_at - func.now())
-            ).where(OutboxEvent.id == event_id)
+            select(func.extract("epoch", OutboxEvent.available_at - func.now())).where(
+                OutboxEvent.id == event_id
+            )
         )
 
 

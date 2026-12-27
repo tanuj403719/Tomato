@@ -46,6 +46,21 @@ class RiderLocationResponse(BaseModel):
     recorded_at: datetime = Field(description="Time according to the server")
 
 
+# Tells a rider how the system sees them.
+class RiderStatusResponse(BaseModel):
+    """A rider's capacity and presence, as dispatch sees them."""
+
+    id: uuid.UUID
+    name: str
+    capacity: int = Field(description="Most orders the rider may carry at once")
+    active_orders: int = Field(description="Assigned orders that are not delivered")
+    is_online: bool = Field(
+        description="Whether a location arrived within the last 60 seconds"
+    )
+    location: Location | None = Field(description="Last known position, may be old")
+    last_seen_at: datetime | None = Field(description="Time of that position")
+
+
 # Tells a rider where the food is.
 class PickupPoint(BaseModel):
     """The restaurant of an offered order."""

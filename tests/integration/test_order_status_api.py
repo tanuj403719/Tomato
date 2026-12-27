@@ -320,9 +320,7 @@ async def test_impossible_steps_are_refused(
     role: str,
 ) -> None:
     """The answer names both statuses, and nothing changes."""
-    await prepare(
-        engine, order, current, is_assigned=current in ("READY", "DELIVERED")
-    )
+    await prepare(engine, order, current, is_assigned=current in ("READY", "DELIVERED"))
 
     response = await request_status(client, order, getattr(order, role), requested)
 

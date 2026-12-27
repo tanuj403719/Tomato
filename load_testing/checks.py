@@ -34,7 +34,7 @@ INVARIANTS = {
         SELECT count(*) FROM (SELECT FROM checked o JOIN payment_events p
         ON p.order_id = o.id GROUP BY o.id HAVING count(*) > 1) AS x""",
     "an order is paid without a payment event": """
-        SELECT count(*) FROM checked o WHERE payment_status = 'SUCCEEDED'
+        SELECT count(*) FROM checked o WHERE paid_at IS NOT NULL
         AND NOT EXISTS (SELECT FROM payment_events p WHERE p.order_id = o.id)""",
     "an order has two dispatch jobs": """
         SELECT count(*) FROM (SELECT FROM checked o JOIN dispatch_jobs j
@@ -52,6 +52,78 @@ INVARIANTS = {
     "a status was recorded twice": """
         SELECT count(*) FROM (SELECT FROM checked o JOIN order_status_history h
         ON h.order_id = o.id GROUP BY o.id, h.new_status HAVING count(*) > 1) AS x""",
+    # The first entry has no earlier status, and concat_ws leaves out what is missing.
+    "a status change was not allowed": """
+        SELECT count(*) FROM checked o JOIN order_status_history h ON h.order_id = o.id
+        WHERE concat_ws(' to ', h.previous_status, h.new_status) NOT IN ('PLACED',
+        'PLACED to ACCEPTED', 'ACCEPTED to READY', 'READY to PICKED_UP',
+        'PICKED_UP to DELIVERED', 'PLACED to CANCELLED')""",
+    "the history ends with another status": """
+        SELECT count(*) FROM checked o WHERE o.current_status IS DISTINCT FROM
+        (SELECT h.new_status FROM order_status_history h WHERE h.order_id = o.id
+        ORDER BY h.changed_at DESC LIMIT 1)""",
+    "an order was accepted before it was paid": """
+        SELECT count(*) FROM checked o JOIN order_status_history h ON h.order_id = o.id
+        WHERE h.new_status = 'ACCEPTED'
+        AND (o.paid_at IS NULL OR h.changed_at < o.paid_at)""",
+}
+
+# The same about demonstrations. Ordinary orders belong to none, which is a scope too.
+DEMO_INVARIANTS = {
+    "an order belongs to people of another demonstration": """
+        SELECT count(*) FROM checked o JOIN customers c ON c.id = o.customer_id
+        JOIN restaurants r ON r.id = o.restaurant_id
+        WHERE c.demo_session_id IS DISTINCT FROM o.demo_session_id
+        OR r.demo_session_id IS DISTINCT FROM o.demo_session_id""",
+    "an order was offered in another demonstration": """
+        SELECT count(*) FROM checked o JOIN rider_offers f ON f.order_id = o.id
+        JOIN riders r ON r.id = f.rider_id
+        WHERE r.demo_session_id IS DISTINCT FROM o.demo_session_id""",
+}
+
+# The same about cancelled orders and their money.
+REFUND_INVARIANTS = {
+    "a paid order was cancelled without a refund": """
+        SELECT count(*) FROM checked o WHERE o.current_status = 'CANCELLED'
+        AND o.paid_at IS NOT NULL
+        AND NOT EXISTS (SELECT FROM refunds r WHERE r.order_id = o.id)""",
+    "an order that goes on has a refund": """
+        SELECT count(*) FROM checked o JOIN refunds r ON r.order_id = o.id
+        WHERE o.current_status <> 'CANCELLED'""",
+    "an order has two refunds": """
+        SELECT count(*) FROM (SELECT FROM checked o JOIN refunds r
+        ON r.order_id = o.id GROUP BY o.id HAVING count(*) > 1) AS x""",
+    "the money of an order went back twice": """
+        SELECT count(*) FROM (SELECT FROM checked o JOIN refunds r
+        ON r.order_id = o.id JOIN refund_events e ON e.refund_id = r.id
+        WHERE e.event_type = 'SUCCEEDED' GROUP BY o.id HAVING count(*) > 1) AS x""",
+    "a refund has another amount than the payment": """
+        SELECT count(*) FROM checked o JOIN refunds r ON r.order_id = o.id
+        JOIN payment_events p ON p.order_id = o.id WHERE p.amount <> r.amount""",
+    "an order and its refund disagree": """
+        SELECT count(*) FROM checked o
+        WHERE EXISTS (SELECT FROM refunds r WHERE r.order_id = o.id)
+        AND NOT EXISTS (SELECT FROM refunds r WHERE r.order_id = o.id
+        AND o.payment_status = CASE WHEN r.refunded_at IS NOT NULL THEN 'REFUNDED'
+        WHEN r.failed_at IS NOT NULL THEN 'REFUND_FAILED' ELSE 'REFUND_PENDING' END)""",
+    "a refund is finished without a record of its success": """
+        SELECT count(*) FROM checked o JOIN refunds r ON r.order_id = o.id
+        WHERE r.refunded_at IS NOT NULL AND NOT EXISTS (SELECT FROM refund_events e
+        WHERE e.refund_id = r.id AND e.event_type = 'SUCCEEDED')""",
+    "a cancelled order was sent to riders": """
+        SELECT count(*) FROM checked o WHERE o.current_status = 'CANCELLED'
+        AND (o.rider_id IS NOT NULL
+        OR EXISTS (SELECT FROM outbox_events e WHERE e.order_id = o.id)
+        OR EXISTS (SELECT FROM dispatch_jobs j WHERE j.order_id = o.id)
+        OR EXISTS (SELECT FROM rider_offers f WHERE f.order_id = o.id))""",
+    "an order was accepted after its deadline": """
+        SELECT count(*) FROM checked o JOIN order_status_history h ON h.order_id = o.id
+        WHERE h.new_status = 'ACCEPTED' AND h.changed_at >= o.acceptance_deadline""",
+    "an order timed out before its deadline": """
+        SELECT count(*) FROM checked o
+        WHERE o.cancellation_reason = 'RESTAURANT_ACCEPTANCE_TIMEOUT'
+        AND (o.acceptance_deadline IS NULL
+        OR o.cancelled_at < o.acceptance_deadline)""",
 }
 
 
@@ -68,8 +140,16 @@ async def find_violations(
             omitted.
     """
     since = since or datetime(1970, 1, 1, tzinfo=UTC)
+    rules = INVARIANTS
+    # An older version of the application, for a comparison, may not know
+    # demonstrations.
+    if await database.fetchval("SELECT to_regclass('demo_sessions') IS NOT NULL"):
+        rules = rules | DEMO_INVARIANTS
+    # Nor does it have to know refunds.
+    if await database.fetchval("SELECT to_regclass('refunds') IS NOT NULL"):
+        rules = rules | REFUND_INVARIANTS
     violations = {}
-    for name, query in INVARIANTS.items():
+    for name, query in rules.items():
         checked = "WITH checked AS (SELECT * FROM orders WHERE created_at >= $1) "
         if "checked" not in query:
             number = await database.fetchval(query)
@@ -183,12 +263,14 @@ async def count_orders(database: asyncpg.Connection) -> dict[str, Any]:
     row = await database.fetchrow(
         """
         SELECT count(*) AS created,
-          count(*) FILTER (WHERE payment_status = 'SUCCEEDED') AS paid,
+          count(*) FILTER (WHERE paid_at IS NOT NULL) AS paid,
           count(*) FILTER (WHERE current_status IN ('READY', 'PICKED_UP', 'DELIVERED'))
             AS ready,
           count(*) FILTER (WHERE rider_id IS NOT NULL) AS assigned,
           count(*) FILTER (WHERE current_status = 'DELIVERED') AS delivered,
-          count(*) FILTER (WHERE current_status <> 'DELIVERED') AS unfinished,
+          count(*) FILTER (WHERE current_status = 'CANCELLED') AS cancelled,
+          count(*) FILTER (WHERE current_status NOT IN ('DELIVERED', 'CANCELLED'))
+            AS unfinished,
           count(*) FILTER (WHERE current_status = 'READY'
             AND dispatch_status = 'NOT_STARTED') AS waiting_for_a_job
         FROM orders WHERE idempotency_key NOT LIKE $1

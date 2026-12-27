@@ -439,7 +439,6 @@ async def test_riders_get_the_full_time_despite_waiting_for_a_lock(
             released_at.append(await session.scalar(select(func.clock_timestamp())))
 
     async with asyncio.TaskGroup() as tasks:
-
         # Starts the competing transaction during the search.
         async def lock_order() -> None:
             """Return once the order is locked."""
@@ -656,7 +655,7 @@ async def test_competing_round_is_not_added(
 ) -> None:
     """Valid offers of another round are respected, whoever created them."""
     order_id = await add_job(engine)
-    near, far = await add_riders(engine, redis, settings, [1, 2])
+    _, far = await add_riders(engine, redis, settings, [1, 2])
 
     # Creates an offer without touching the job.
     async def add_offer() -> None:
@@ -767,38 +766,111 @@ async def test_failed_round_leaves_no_offers(
     assert len(await load_offers(engine, healthy)) == 3
 
 
-# Checks an outage of PostgreSQL.
-async def test_postgres_outage_leaves_a_claim_that_ends(
+# Stands in for a lost connection.
+async def lose_connection(*_arguments: Any) -> None:
+    """Raise an error instead of asking PostgreSQL.
+
+    Raises:
+        ConnectionResetError: Always.
+    """
+    raise ConnectionResetError
+
+
+# Checks a short problem of PostgreSQL.
+async def test_postgres_hiccup_costs_no_waiting_time(
     engine: AsyncEngine,
     redis: Redis,
     settings: Settings,
     stop: asyncio.Event,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The error is reported, and the job can be recovered."""
-    order_id = await add_job(engine)
+    """The error is reported, and all claimed jobs are due again at once."""
+    order_id, other_id = await add_job(engine), await add_job(engine)
     await add_riders(engine, redis, settings, [1])
-
-    # Stands in for a lost connection.
-    async def fail(*_arguments: Any) -> None:
-        """Raise an error instead of inserting offers.
-
-        Raises:
-            ConnectionResetError: Always.
-        """
-        raise ConnectionResetError
 
     dispatcher = make_dispatcher(engine, redis, settings)
     with monkeypatch.context() as patch:
-        patch.setattr(RiderOfferRepository, "add_offers", fail)
+        patch.setattr(RiderOfferRepository, "add_offers", lose_connection)
         with pytest.raises(ConnectionResetError):
             await dispatcher.process_due_jobs(stop)
+    for job_id in (order_id, other_id):
+        assert (await load_job(engine, job_id)).claim_token is None
+        assert await seconds_until_due(engine, job_id) <= 0
+        assert await load_offers(engine, job_id) == []
+
+    await dispatcher.process_due_jobs(stop)
+    assert len(await load_offers(engine, order_id)) == 1
+    assert len(await load_offers(engine, other_id)) == 1
+
+
+# Checks a longer outage of PostgreSQL.
+async def test_postgres_outage_leaves_a_claim_that_ends(
+    engine: AsyncEngine,
+    redis: Redis,
+    settings: Settings,
+    stop: asyncio.Event,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """If the job cannot be given back either, the first error is reported."""
+    order_id = await add_job(engine)
+    await add_riders(engine, redis, settings, [1])
+
+    # Fails too, but with another error.
+    async def fail_again(*_arguments: Any) -> None:
+        """Raise an error instead of giving the job back.
+
+        Raises:
+            TimeoutError: Always.
+        """
+        raise TimeoutError
+
+    dispatcher = make_dispatcher(engine, redis, settings)
+    with monkeypatch.context() as patch:
+        patch.setattr(RiderOfferRepository, "add_offers", lose_connection)
+        patch.setattr(DispatchJobRepository, "release", fail_again)
+        with pytest.raises(ConnectionResetError):
+            await dispatcher.process_due_jobs(stop)
+    assert "Jobs not released, waiting for the end of the claim" in caplog.messages
     assert (await load_job(engine, order_id)).claim_token is not None
     assert await load_offers(engine, order_id) == []
 
     await make_due(engine, order_id)
     await dispatcher.process_due_jobs(stop)
     assert len(await load_offers(engine, order_id)) == 1
+
+
+# Checks an answer that is lost after everything was saved.
+async def test_lost_confirmation_does_not_repeat_the_offers(
+    engine: AsyncEngine,
+    redis: Redis,
+    settings: Settings,
+    stop: asyncio.Event,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The job is not made due again if the failed transaction was saved after all."""
+    order_id = await add_job(engine)
+    await add_riders(engine, redis, settings, [1])
+    dispatcher = make_dispatcher(engine, redis, settings)
+    real_save = dispatcher._save_offers
+
+    # Saves the offers, then loses the connection.
+    async def save_and_fail(*arguments: Any) -> None:
+        """Raise an error after the commit.
+
+        Raises:
+            ConnectionResetError: Always.
+        """
+        await real_save(*arguments)
+        raise ConnectionResetError
+
+    monkeypatch.setattr(dispatcher, "_save_offers", save_and_fail)
+    with pytest.raises(ConnectionResetError):
+        await dispatcher.process_due_jobs(stop)
+
+    [offer] = await load_offers(engine, order_id)
+    assert (await load_job(engine, order_id)).available_at == offer.expires_at
+    assert not await dispatcher.process_due_jobs(stop)
 
 
 # Checks a request to stop in the middle of a batch.
@@ -846,22 +918,31 @@ async def test_claiming_uses_the_index_of_unfinished_jobs(engine: AsyncEngine) -
     async with engine.connect() as connection:
         # Copies of one order and event that differ only in what must be unique.
         for statement in (
-            "CREATE TEMP TABLE copies AS SELECT gen_random_uuid() AS order_id, "
-            "gen_random_uuid() AS event_id FROM generate_series(1, 5000)",
-            "INSERT INTO orders (id, restaurant_id, customer_id, delivery_address, "
-            "delivery_latitude, delivery_longitude, current_status, dispatch_status, "
-            "payment_status, paid_at, total_amount, idempotency_key, "
-            "request_fingerprint) SELECT copies.order_id, restaurant_id, customer_id, "
-            "delivery_address, delivery_latitude, delivery_longitude, current_status, "
-            "dispatch_status, payment_status, paid_at, total_amount, "
-            "copies.order_id::text, request_fingerprint FROM orders, copies "
-            f"WHERE orders.id = '{order_id}'",
-            "INSERT INTO outbox_events (id, order_id, event_type, payload, "
-            "published_at) SELECT copies.event_id, copies.order_id, event_type, "
-            "payload, now() FROM outbox_events, copies "
-            f"WHERE outbox_events.order_id = '{order_id}'",
-            "INSERT INTO dispatch_jobs (id, order_id, event_id, finished_at) "
-            "SELECT gen_random_uuid(), order_id, event_id, now() FROM copies",
+            (
+                "CREATE TEMP TABLE copies AS SELECT gen_random_uuid() AS order_id, "
+                "gen_random_uuid() AS event_id FROM generate_series(1, 5000)"
+            ),
+            (
+                "INSERT INTO orders (id, restaurant_id, customer_id, delivery_address, "
+                "delivery_latitude, delivery_longitude, current_status, "
+                "dispatch_status, payment_status, paid_at, total_amount, "
+                "idempotency_key, request_fingerprint) SELECT copies.order_id, "
+                "restaurant_id, customer_id, delivery_address, delivery_latitude, "
+                "delivery_longitude, current_status, dispatch_status, payment_status, "
+                "paid_at, total_amount, copies.order_id::text, request_fingerprint "
+                "FROM orders, copies "
+                f"WHERE orders.id = '{order_id}'"
+            ),
+            (
+                "INSERT INTO outbox_events (id, order_id, event_type, payload, "
+                "published_at) SELECT copies.event_id, copies.order_id, event_type, "
+                "payload, now() FROM outbox_events, copies "
+                f"WHERE outbox_events.order_id = '{order_id}'"
+            ),
+            (
+                "INSERT INTO dispatch_jobs (id, order_id, event_id, finished_at) "
+                "SELECT gen_random_uuid(), order_id, event_id, now() FROM copies"
+            ),
             "ANALYZE dispatch_jobs",
         ):
             await connection.execute(text(statement))

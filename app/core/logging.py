@@ -51,6 +51,11 @@ def configure_logging(log_level: str) -> None:
     # Uvicorn installs its own handlers. Removing them and letting records
     # propagate to the root logger gives every line the same format.
     use_root_handler = {"handlers": [], "propagate": True}
+    # With "--no-access-log", Uvicorn leaves this logger without any destination. It
+    # must stay like that: in production, Nginx already writes one line for each
+    # request.
+    access = logging.getLogger("uvicorn.access")
+    has_access_log = bool(access.handlers) or access.propagate
 
     logging.config.dictConfig(
         {
@@ -72,7 +77,7 @@ def configure_logging(log_level: str) -> None:
             "loggers": {
                 "uvicorn": use_root_handler,
                 "uvicorn.error": use_root_handler,
-                "uvicorn.access": use_root_handler,
+                "uvicorn.access": {"handlers": [], "propagate": has_access_log},
             },
         }
     )

@@ -29,7 +29,7 @@ class DispatchStreamRepository:
         """Send a message with ``XADD``.
 
         No maximum length is given, because Redis would then delete old entries
-        whether or not someone has read them.
+        whether or not someone has read them. ``trim`` removes only finished ones.
 
         Args:
             message: Message to append.
@@ -171,9 +171,91 @@ class DispatchConsumerRepository:
     async def acknowledge(self, entry_id: str) -> None:
         """Tell Redis with ``XACK`` that a message is finished.
 
-        It is then no longer pending. The entry itself stays in the stream.
+        It is then no longer pending. The entry itself stays in the stream until
+        ``trim`` removes it.
 
         Args:
             entry_id: Entry that was handled.
         """
         await self._redis.xack(self.key, self._group, entry_id)
+
+    # Keeps the stream from growing forever.
+    async def trim(self, keep: int) -> int:
+        """Remove the oldest finished messages with ``XTRIM``.
+
+        ``ACKED`` is the important word. Without it, Redis would remove whatever is old,
+        also messages that nobody has read during a long outage. With it, Redis removes
+        only messages that were delivered to every group and confirmed by it.
+
+        Args:
+            keep: How many of the newest messages stay. Redis removes whole blocks of
+                about a hundred messages, because that costs almost nothing. So a few
+                more may stay.
+
+        Returns:
+            How many were removed.
+        """
+        return await self._redis.xtrim(
+            self.key, maxlen=keep, approximate=True, ref_policy="ACKED"
+        )
+
+
+# Describes how far the dispatch workers are.
+@dataclass(frozen=True)
+class StreamState:
+    """Three different numbers that are easily confused.
+
+    Attributes:
+        entries: All messages in the stream. Finished ones stay in it, so a large
+            number is normal and says nothing about a backlog.
+        undelivered: Messages that no worker has received yet, called "lag" in Redis.
+            None if Redis cannot tell.
+        unconfirmed: Messages that a worker has received but not confirmed. They are
+            being handled, or their worker has crashed.
+    """
+
+    entries: int
+    undelivered: int | None
+    unconfirmed: int
+
+
+# Looks at the stream from outside.
+class DispatchStreamMonitor:
+    """Reads the state of the dispatch stream. It never receives a message."""
+
+    # Stores the client and the names Redis needs.
+    def __init__(
+        self, redis: Redis, key_prefix: str, stream_name: str, group: str
+    ) -> None:
+        """Create the monitor.
+
+        Args:
+            redis: Client to use for every command.
+            key_prefix: Start of every key of this application.
+            stream_name: Rest of the key.
+            group: Name of the consumer group of the dispatch workers.
+        """
+        self._redis = redis
+        self._key = f"{key_prefix}:{stream_name}"
+        self._group = group
+
+    # Reads the current numbers.
+    async def read(self) -> StreamState:
+        """Ask Redis for the length of the stream and the progress of the group.
+
+        Redis keeps these numbers ready, so the stream itself is not read.
+
+        Returns:
+            The state. If no dispatch worker has ever run, there is no group, and
+            every message is undelivered.
+        """
+        entries = await self._redis.xlen(self._key)
+        try:
+            groups = await self._redis.xinfo_groups(self._key)
+        except ResponseError:
+            # Nothing was ever published, so the stream does not exist.
+            groups = []
+        for group in groups:
+            if group["name"] == self._group:
+                return StreamState(entries, group["lag"], group["pending"])
+        return StreamState(entries, undelivered=entries, unconfirmed=0)

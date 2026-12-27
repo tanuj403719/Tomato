@@ -3,7 +3,8 @@
 A job is waiting, claimed or finished. ``available_at`` says when a waiting job is
 due, or when the claim of a claimed job ends.
 
-Lock order: order, then its job, then its offers, then a rider. Everyone who needs
+Lock order: order, then its job, then its offers, then a rider, and at the very end the
+demo session if the order belongs to one. Everyone who needs
 several of these locks must take them in this order, or two transactions could wait
 for each other forever. ``claim`` and ``release`` lock only jobs.
 """
@@ -327,12 +328,15 @@ class DispatchJobRepository:
         await self._session.flush()
 
     # Ends the search.
-    async def finish(self, job: DispatchJob) -> None:
+    async def finish(self, job: DispatchJob, reason: str | None = None) -> None:
         """Mark a job as finished, so that nobody looks at it again.
 
         Args:
             job: Job that was locked by its owner, or by ``lock_order_job``.
+            reason: Why it ended without a rider, if that is worth knowing.
         """
+        if reason is not None:
+            job.last_error = reason
         job.claim_token = None
         job.finished_at = func.now()
         await self._session.flush()

@@ -92,9 +92,7 @@ class EventStream:
         """
         self.response = response
         self.heartbeats = 0
-        self._events: asyncio.Queue[tuple[str, dict[str, Any]] | None] = (
-            asyncio.Queue()
-        )
+        self._events: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         self._reader = asyncio.create_task(self._read())
 
     # Turns lines into events.

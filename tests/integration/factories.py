@@ -86,6 +86,19 @@ def make_ready_order(**overrides: Any) -> Order:
     return make_order(**(values | overrides))
 
 
+# Describes an order that was paid and then cancelled.
+def cancelled_and_refunded() -> dict[str, Any]:
+    """Return the values of a cancelled order whose customer has the money back.
+
+    The database refuses a cancelled order that keeps the money.
+    """
+    return {
+        "current_status": OrderStatus.CANCELLED,
+        "payment_status": PaymentStatus.REFUNDED,
+        "refunded_at": datetime.now(UTC) + timedelta(seconds=1),
+    }
+
+
 # Builds a paid order that already has a rider.
 def make_assigned_order(**overrides: Any) -> Order:
     """Return a valid, unsaved order that is READY and assigned.

@@ -1,5 +1,8 @@
 """Asynchronous PostgreSQL connectivity using SQLAlchemy and asyncpg."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 import asyncpg
 from sqlalchemy import text
 from sqlalchemy.exc import (
@@ -70,6 +73,32 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
     # By default, objects are marked stale after commit and reloaded on next
     # access. In async code that hidden query would fail, so it is disabled.
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+# Opens a transaction that can only look.
+@asynccontextmanager
+async def read_only_transaction(session: AsyncSession) -> AsyncIterator[None]:
+    """Run several queries that all see the same moment and cannot change anything.
+
+    - REPEATABLE READ: all queries see the data as it was at the first one. Otherwise,
+      an order could be delivered between two of them, and the numbers would contradict
+      each other.
+    - READ ONLY: PostgreSQL itself refuses every change. A mistake in the code for
+      monitoring can therefore never damage an order.
+
+    It takes no locks that anybody has to wait for.
+
+    Args:
+        session: Session without a running transaction.
+    """
+    async with session.begin():
+        await session.connection(
+            execution_options={
+                "isolation_level": "REPEATABLE READ",
+                "postgresql_readonly": True,
+            }
+        )
+        yield
 
 
 # Verifies that PostgreSQL accepts connections and answers queries.

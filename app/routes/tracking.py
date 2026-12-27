@@ -39,6 +39,10 @@ router = APIRouter(prefix="/api/orders", tags=["Tracking"])
             "model": ErrorResponse,
             "description": "The order does not exist",
         },
+        status.HTTP_429_TOO_MANY_REQUESTS: {
+            "model": ErrorResponse,
+            "description": "The demonstration has too many streams or requests",
+        },
         status.HTTP_503_SERVICE_UNAVAILABLE: {
             "model": ErrorResponse,
             "description": "The state cannot be read now, or too many streams",

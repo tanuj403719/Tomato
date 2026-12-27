@@ -5,11 +5,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 from app.models.enums import RiderAvailability, status_type
-from app.models.mixins import TimestampMixin, UuidPrimaryKeyMixin
+from app.models.mixins import DemoScopeMixin, TimestampMixin, UuidPrimaryKeyMixin
 
 
 # Represents a person who delivers orders.
-class Rider(UuidPrimaryKeyMixin, TimestampMixin, Base):
+class Rider(UuidPrimaryKeyMixin, DemoScopeMixin, TimestampMixin, Base):
     """A rider's identity, availability and capacity.
 
     Live location and online presence are not stored here. They change every few

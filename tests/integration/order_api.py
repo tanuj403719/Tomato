@@ -47,6 +47,7 @@ def make_actor(
     actor_id: str | None = None,
     age: int = 0,
     secret: str = JWT_SECRET,
+    demo_session_id: uuid.UUID | None = None,
 ) -> TestActor:
     """Return an actor with a token that is valid for one minute.
 
@@ -55,10 +56,14 @@ def make_actor(
         actor_id: ID written into the token; an unknown one when omitted.
         age: How many seconds ago the token was issued.
         secret: Signing secret.
+        demo_session_id: Demonstration written into the token, if any.
     """
     new_id = uuid.UUID(actor_id) if actor_id else uuid.uuid4()
     token = create_access_token(
-        Actor(id=new_id, role=role), SecretStr(secret), 60, time.time() - age
+        Actor(id=new_id, role=role, demo_session_id=demo_session_id),
+        SecretStr(secret),
+        60,
+        time.time() - age,
     )
     return TestActor(str(new_id), token)
 

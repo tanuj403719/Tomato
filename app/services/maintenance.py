@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.exceptions.dispatch import RedisUnavailableError
 from app.repositories.dispatch_jobs import DispatchJobRepository
+from app.repositories.redis_streams import DispatchConsumerRepository
 from app.schemas.dispatch import DispatchMessage
 from app.services.dispatch_consumer import JOB_CREATED, start_dispatch
 from app.services.rider_locations import RiderLocationService
@@ -135,14 +136,18 @@ class DispatchReconciler:
         self._reported = set(order_ids)
 
 
-# Removes riders who have been gone for a long time.
-class RiderCleanup:
-    """Keeps the index of positions small.
+# Removes from Redis what nobody needs any more.
+class RedisCleanup:
+    """Keeps the index of positions and the dispatch stream small.
 
     A rider is offline 60 seconds after the last location. Every search checks that by
     itself, so the result never depends on this cleanup. The position itself stays for
     a while longer, because a customer who follows the rider still sees where they were
     last.
+
+    Finished messages stay in the stream until they are removed here. Nobody needs them:
+    PostgreSQL knows everything they said. But the newest ones are useful when somebody
+    looks for a mistake.
     """
 
     # Stores what is needed.
@@ -150,6 +155,7 @@ class RiderCleanup:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         create_locations: Callable[[AsyncSession], RiderLocationService],
+        stream: DispatchConsumerRepository,
         settings: Settings,
     ) -> None:
         """Create the service.
@@ -158,19 +164,23 @@ class RiderCleanup:
             session_factory: Creates the session that the location service expects.
                 The cleanup runs no query, so no connection is used.
             create_locations: Builds the service that knows the positions.
-            settings: Settings with the ``rider_cleanup_...`` values.
+            stream: The dispatch stream.
+            settings: Settings with the ``rider_cleanup_...`` values and the length of
+                the stream.
         """
         self._session_factory = session_factory
         self._create_locations = create_locations
+        self._stream = stream
         self._timeout = settings.dispatch_operation_timeout_seconds
         self._age_seconds = settings.rider_cleanup_after_seconds
+        self._stream_max_length = settings.dispatch_stream_max_length
 
-    # Removes them.
+    # Removes both.
     async def clean_up(self, stop: asyncio.Event) -> bool:
-        """Remove all riders who have been silent for too long.
+        """Remove riders who have been silent for too long, and old finished messages.
 
         Args:
-            stop: Not needed: this ends after the time limit of one operation.
+            stop: Not needed: each step ends after the time limit of one operation.
 
         Returns:
             False. The next round follows after the usual pause.
@@ -186,7 +196,11 @@ class RiderCleanup:
                 await self._create_locations(session).remove_stale_riders(
                     self._age_seconds
                 )
+            async with asyncio.timeout(self._timeout):
+                removed = await self._stream.trim(self._stream_max_length)
         # TimeoutError is a kind of OSError.
         except (RedisError, OSError) as error:
             raise RedisUnavailableError(type(error).__name__) from error
+        if removed:
+            logger.info("Finished messages removed", extra={"messages": removed})
         return False

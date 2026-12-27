@@ -20,12 +20,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.enums import (
+    CancellationReason,
     DispatchStatus,
     OrderStatus,
     PaymentStatus,
+    RejectionReason,
     status_type,
 )
-from app.models.mixins import TimestampMixin, UuidPrimaryKeyMixin
+from app.models.mixins import DemoScopeMixin, TimestampMixin, UuidPrimaryKeyMixin
 
 # Imported for type checkers only; importing at runtime would be circular.
 if TYPE_CHECKING:
@@ -37,7 +39,7 @@ if TYPE_CHECKING:
 
 
 # Represents a customer's order and its delivery.
-class Order(UuidPrimaryKeyMixin, TimestampMixin, Base):
+class Order(UuidPrimaryKeyMixin, DemoScopeMixin, TimestampMixin, Base):
     """An order, its destination, its assigned rider and its three statuses.
 
     ``current_status`` follows the food, ``dispatch_status`` the search for a
@@ -62,19 +64,46 @@ class Order(UuidPrimaryKeyMixin, TimestampMixin, Base):
             "total_amount BETWEEN 0 AND 99999999.99", name="total_amount_range"
         ),
         CheckConstraint(
-            "(payment_status = 'SUCCEEDED') = (paid_at IS NOT NULL)",
+            "(payment_status <> 'PENDING') = (paid_at IS NOT NULL)",
             name="paid_at_matches_payment_status",
         ),
         # A restaurant can only accept an order that has been paid for. An
         # unpaid order can still be cancelled.
         CheckConstraint(
-            "current_status IN ('PLACED', 'CANCELLED') "
-            "OR payment_status = 'SUCCEEDED'",
+            "current_status IN ('PLACED', 'CANCELLED') OR payment_status = 'SUCCEEDED'",
             name="paid_before_acceptance",
         ),
+        # Cancelling and giving the money back belong together. A paid order that is
+        # cancelled can never keep the money, and an order that goes on can never lose
+        # it. PostgreSQL refuses to save anything else, whatever the code does.
         CheckConstraint(
-            "dispatch_status NOT IN ('ASSIGNED', 'COMPLETED') "
-            "OR rider_id IS NOT NULL",
+            "payment_status = 'PENDING' "
+            "OR (current_status = 'CANCELLED') = (payment_status <> 'SUCCEEDED')",
+            name="cancelled_means_refund",
+        ),
+        CheckConstraint(
+            "(payment_status = 'REFUNDED') = (refunded_at IS NOT NULL)",
+            name="refunded_at_matches_payment_status",
+        ),
+        # The time to accept begins with the payment, so there is none without it.
+        CheckConstraint(
+            "acceptance_deadline IS NULL "
+            "OR (paid_at IS NOT NULL AND acceptance_deadline > paid_at)",
+            name="acceptance_deadline_after_payment",
+        ),
+        CheckConstraint(
+            "current_status = 'CANCELLED' "
+            "OR num_nonnulls(cancelled_at, cancellation_reason) = 0",
+            name="cancellation_details_only_when_cancelled",
+        ),
+        # A rejection always says why, and nothing else has such a reason.
+        CheckConstraint(
+            "(rejection_reason IS NOT NULL) "
+            "= (cancellation_reason IS NOT DISTINCT FROM 'RESTAURANT_REJECTED')",
+            name="rejection_reason_when_rejected",
+        ),
+        CheckConstraint(
+            "dispatch_status NOT IN ('ASSIGNED', 'COMPLETED') OR rider_id IS NOT NULL",
             name="rider_present_when_assigned",
         ),
         # The reverse: until a rider has accepted, none may be recorded. This
@@ -116,8 +145,33 @@ class Order(UuidPrimaryKeyMixin, TimestampMixin, Base):
         ),
         # A rider's orders by date.
         Index("ix_orders_rider_id_created_at", "rider_id", "created_at"),
+        # The order lists of a customer and of a restaurant, page by page. The ID
+        # decides between orders of the same moment, so it is part of the index.
+        Index("ix_orders_customer_id_created_at_id", "customer_id", "created_at", "id"),
+        Index(
+            "ix_orders_restaurant_id_created_at_id", "restaurant_id", "created_at", "id"
+        ),
         # Orders in a given status by date, such as the longest-waiting ones.
         Index("ix_orders_current_status_created_at", "current_status", "created_at"),
+        # The orders of one demonstration, page by page, over all its customers and
+        # restaurants. Ordinary orders are not in it, so they cost nothing.
+        Index(
+            "ix_orders_demo_session_id_created_at_id",
+            "demo_session_id",
+            "created_at",
+            "id",
+            postgresql_where=text("demo_session_id IS NOT NULL"),
+        ),
+        # Paid orders that wait for their restaurant, by deadline. The worker looks for
+        # expired ones twice per second. An order leaves this index as soon as it is
+        # accepted or cancelled, so the index stays tiny, however many orders exist.
+        Index(
+            "ix_orders_acceptance_deadline_waiting",
+            "acceptance_deadline",
+            postgresql_where=text(
+                "acceptance_deadline IS NOT NULL AND current_status = 'PLACED'"
+            ),
+        ),
     )
 
     restaurant_id: Mapped[uuid.UUID] = mapped_column(
@@ -147,6 +201,22 @@ class Order(UuidPrimaryKeyMixin, TimestampMixin, Base):
     )
     # Empty until payment succeeds.
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Until when the restaurant must accept. Written once, together with paid_at. Also
+    # empty for orders that were paid before this rule existed: they never expire.
+    acceptance_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    # Empty unless the order was cancelled.
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancellation_reason: Mapped[CancellationReason | None] = mapped_column(
+        status_type(CancellationReason, "cancellation_reason")
+    )
+    # What the restaurant said, if it rejected the order.
+    rejection_reason: Mapped[RejectionReason | None] = mapped_column(
+        status_type(RejectionReason, "rejection_reason")
+    )
+    # Empty until the payment system has confirmed the refund.
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # NUMERIC is exact, unlike floating point. Same unit as the webhook amount.
     total_amount: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     idempotency_key: Mapped[str] = mapped_column(String(255))

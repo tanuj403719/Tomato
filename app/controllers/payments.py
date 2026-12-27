@@ -116,9 +116,7 @@ class PaymentController:
                 {str(item["loc"][-1]) for item in error.errors() if item["loc"]}
             )
             details = f": check {', '.join(fields)}" if fields else ""
-            raise InvalidPayloadError(
-                InvalidPayloadError.message + details
-            ) from None
+            raise InvalidPayloadError(InvalidPayloadError.message + details) from None
 
         result = await self._service.process_payment_succeeded(event.id, data)
         return PaymentWebhookResponse(status=result)

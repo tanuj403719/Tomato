@@ -1,6 +1,7 @@
 """Database operations used when processing payments."""
 
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -78,12 +79,21 @@ class PaymentRepository:
         return inserted_id is not None
 
     # Marks an order as paid.
-    async def mark_order_paid(self, order: Order) -> None:
-        """Set the payment status and time. Nothing else changes.
+    async def mark_order_paid(self, order: Order, time_to_accept: timedelta) -> None:
+        """Set the payment status and time, and start the time of the restaurant.
+
+        This is the only place that writes the deadline. It is called only for the first
+        payment, so a repeated payment event can never give the restaurant more time.
 
         Args:
             order: Order that was locked by ``lock_order``.
+            time_to_accept: How long the restaurant can decide.
         """
         order.payment_status = PaymentStatus.SUCCEEDED
+        # now() is the same moment in both, so the time is exact.
         order.paid_at = func.now()
+        order.acceptance_deadline = func.now() + time_to_accept
         await self._session.flush()
+        # PostgreSQL chose both times. Without this line, the order in the memory of
+        # this request does not know them, and the answer to the customer would fail.
+        await self._session.refresh(order, ["paid_at", "acceptance_deadline"])

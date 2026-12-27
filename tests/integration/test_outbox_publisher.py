@@ -436,8 +436,8 @@ async def test_former_owner_cannot_change_the_event(
     assert not result
     after = await load_event(engine, event_id)
     assert after.claim_token == new_token
-    for column in OutboxEvent.__table__.columns.keys():
-        assert getattr(after, column) == getattr(before, column)
+    for column in OutboxEvent.__table__.columns:
+        assert getattr(after, column.key) == getattr(before, column.key)
 
 
 # Checks a result that is late but still true.
@@ -550,7 +550,7 @@ async def test_simultaneous_publishers_do_not_repeat_events(
 
 
 # Checks the case that makes duplicates unavoidable.
-async def test_crash_after_xadd_repeats_the_same_event(
+async def test_lost_result_after_xadd_repeats_the_same_event(
     engine: AsyncEngine,
     redis: Redis,
     settings: Settings,
@@ -558,8 +558,11 @@ async def test_crash_after_xadd_repeats_the_same_event(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Redis gets two entries with different IDs but one event ID."""
-    [event_id] = await add_events(engine)
+    """Redis gets two entries with different IDs but one event ID.
+
+    Nobody has to wait for the end of the claim, and the other event is not affected.
+    """
+    event_id, untried_id = await add_events(engine, 2)
 
     # Stands in for a lost connection to PostgreSQL.
     async def fail(*_arguments: Any) -> bool:
@@ -574,13 +577,18 @@ async def test_crash_after_xadd_repeats_the_same_event(
         patch.setattr(OutboxRepository, "mark_published", fail)
         with pytest.raises(ConnectionResetError):
             await make_publisher(engine, redis, settings).publish_batch(stop)
-    assert (await load_event(engine, event_id)).published_at is None
     assert "Event sent but not recorded, will repeat" in caplog.messages
+    for waiting_id in (event_id, untried_id):
+        waiting = await load_event(engine, waiting_id)
+        assert (waiting.published_at, waiting.claim_token) == (None, None)
+        assert await seconds_until_available(engine, waiting_id) <= 0
 
-    await make_available(engine, event_id)
     await make_publisher(engine, redis, settings).publish_batch(stop)
 
-    [(first_id, first), (second_id, second)] = await read_stream(redis, settings)
+    [(first_id, first), (second_id, second), (_, other)] = await read_stream(
+        redis, settings
+    )
+    assert other["event_id"] == str(untried_id)
     assert first_id != second_id
     assert first == second
     assert first["event_id"] == str(event_id)

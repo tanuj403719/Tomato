@@ -6,8 +6,9 @@ Two things are limited, and each has its own row lock:
 - a rider can carry a few orders: everyone who adds one locks the rider row
 
 The locks are always taken in the same sequence as in the dispatch worker: order,
-dispatch job, offers, rider. Two transactions that took them the other way round
-could each wait for the other forever (deadlock).
+dispatch job, offers, rider, and at the end the demo session, if there is one. Two
+transactions that took them the other way round could each wait for the other forever
+(deadlock).
 """
 
 import asyncio
@@ -38,6 +39,7 @@ from app.exceptions.orders import OrderNotPaidError
 from app.exceptions.riders import RiderAccessDeniedError
 from app.models import DispatchJob, Order, RiderOffer
 from app.models.enums import OfferStatus, PaymentStatus, RiderAvailability
+from app.repositories.demo_scopes import DemoScopeRepository
 from app.repositories.dispatch_jobs import DispatchJobRepository
 from app.repositories.orders import OrderRepository
 from app.repositories.rider_locations import RiderLocationRepository
@@ -86,7 +88,7 @@ def check_open(order: Order, offer: RiderOffer, now: datetime) -> None:
         OfferExpiredError: If the deadline was reached, even if no worker has
             changed the status of the offer yet.
         OfferClosedError: If the offer ended in another way.
-        OrderNotPaidError: If the order is not paid.
+        OrderNotPaidError: If the order was never paid.
         OrderNotDispatchableError: If the order needs no rider in its state.
     """
     if order.rider_id is not None:
@@ -98,7 +100,8 @@ def check_open(order: Order, offer: RiderOffer, now: datetime) -> None:
     # The dispatch worker uses the same limit: at this moment, time is over.
     if offer.expires_at <= now:
         raise OfferExpiredError
-    if order.payment_status is not PaymentStatus.SUCCEEDED:
+    # PENDING, because a cancelled order was paid, but the money went back.
+    if order.payment_status is PaymentStatus.PENDING:
         raise OrderNotPaidError
     if not needs_rider(order):
         raise OrderNotDispatchableError
@@ -265,15 +268,21 @@ class OfferAcceptanceService:
             check_open(offer.order, offer, now)
 
         # The transaction is over: nothing waits while we ask Redis.
-        online_until = await self._find_online_deadline(rider_id)
+        online_until = await self._find_online_deadline(
+            rider_id, offer.order.demo_session_id
+        )
         return await self._assign(offer.order_id, rider_id, offer_id, online_until)
 
     # Asks Redis whether the rider is there.
-    async def _find_online_deadline(self, rider_id: uuid.UUID) -> float:
+    async def _find_online_deadline(
+        self, rider_id: uuid.UUID, demo_session_id: uuid.UUID | None
+    ) -> float:
         """Return until when we may consider the rider online.
 
         Args:
             rider_id: Rider who accepts.
+            demo_session_id: Demonstration of the order, or None. A rider of another
+                scope is not found there and therefore counts as offline.
 
         Returns:
             A value of ``time.monotonic()``. It ends when the last location of
@@ -285,7 +294,7 @@ class OfferAcceptanceService:
         """
         # Read before the question, so the result is a little early, never late.
         asked_at = time.monotonic()
-        position = await self._locations.find(rider_id)
+        position = await self._locations.for_scope(demo_session_id).find(rider_id)
         if position is None or not position.is_online:
             raise RiderOfflineError
         return asked_at + position.online_for_seconds
@@ -344,12 +353,22 @@ class OfferAcceptanceService:
             check_open(order, offer, now)
             if job is None or job.finished_at is not None:
                 raise OrderNotDispatchableError
+            # Offers are only made within one demonstration. This is the last line of
+            # defence, should an offer ever exist that must not.
+            if rider.demo_session_id != order.demo_session_id:
+                raise OfferAccessDeniedError
+            if not await DemoScopeRepository(session).lock_if_active(
+                order.demo_session_id
+            ):
+                raise OrderNotDispatchableError
             if rider.availability_status is RiderAvailability.BUSY:
                 raise RiderUnavailableError
             # A separate query after the lock on the rider. It therefore sees
             # orders that another transaction assigned while this one waited, and
             # nobody can add another one until this transaction ends.
-            if rider_id not in await riders.find_free_capacity([rider_id]):
+            if rider_id not in await riders.find_free_capacity(
+                [rider_id], order.demo_session_id
+            ):
                 raise RiderCapacityFullError
             if time.monotonic() > online_until:
                 raise AcceptanceUnavailableError

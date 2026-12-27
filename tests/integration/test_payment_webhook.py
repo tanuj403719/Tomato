@@ -258,7 +258,8 @@ async def test_signature_is_checked_before_json(client: AsyncClient) -> None:
         b"{broken",
         b"\xff\xfe\xfa",
         b'{"amount": NaN}',
-        pytest.param(b"[" * 200_000, id="deeply-nested"),
+        # Almost as long as a request may be.
+        pytest.param(b"[" * 65_000, id="deeply-nested"),
     ],
 )
 async def test_invalid_json_is_rejected(client: AsyncClient, raw_body: bytes) -> None:
@@ -458,7 +459,7 @@ async def test_failure_rolls_back_everything(
     """If marking the order fails, the event is not kept and a retry works."""
 
     # Stands in for a crash after the event was inserted.
-    async def fail(_self: PaymentRepository, _order: Order) -> None:
+    async def fail(*_: object) -> None:
         """Raise an error instead of updating the order.
 
         Raises:

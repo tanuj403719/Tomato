@@ -84,15 +84,9 @@ def _compose(*arguments: str) -> None:
     )
 
 
-# Creates everything that all test runs share.
-async def start_environment(history_orders: int, code: Path = ROOT) -> None:
-    """Start the containers and prepare a database full of finished orders.
-
-    Args:
-        history_orders: Number of finished orders. An almost empty database would
-            make every query look fast.
-        code: Directory with the migrations to apply.
-    """
+# Starts the servers.
+def start_containers() -> None:
+    """Start PostgreSQL and Redis of the load tests, with new secrets the first time."""
     STATE.mkdir(exist_ok=True)
     if not _SECRETS_FILE.exists():
         names = ("postgres_password", "redis_password", "jwt", "webhook", "marker")
@@ -101,15 +95,40 @@ async def start_environment(history_orders: int, code: Path = ROOT) -> None:
             json.dump({name: secrets.token_hex(24) for name in names}, file)
     _compose("up", "-d", "--wait")
 
+
+# Names the prepared database of a version.
+def _name_template(code: Path) -> str:
+    """Return the name of the database that is copied for every run.
+
+    An older version of the application does not understand newer tables. So another
+    version, for a comparison, has a prepared database of its own.
+
+    Args:
+        code: Directory with the version.
+    """
+    return TEMPLATE if code == ROOT else f"{TEMPLATE}_compared"
+
+
+# Creates everything that all test runs share.
+async def start_environment(history_orders: int, code: Path = ROOT) -> None:
+    """Start the containers and prepare a database full of finished orders.
+
+    Args:
+        history_orders: Number of finished orders. An almost empty database would
+            make every query look fast.
+        code: Directory with the version to prepare. That of the other one stays.
+    """
+    start_containers()
+    template = _name_template(code)
     connection = await connect("postgres")
     try:
         await connection.execute(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
-        await connection.execute(f"DROP DATABASE IF EXISTS {TEMPLATE} WITH (FORCE)")
-        await connection.execute(f"CREATE DATABASE {TEMPLATE}")
+        await connection.execute(f"DROP DATABASE IF EXISTS {template} WITH (FORCE)")
+        await connection.execute(f"CREATE DATABASE {template}")
     finally:
         await connection.close()
-    _migrate(TEMPLATE, code)
-    connection = await connect(TEMPLATE)
+    migrate(template, code)
+    connection = await connect(template)
     try:
         await create_history(connection, history_orders)
         await connection.execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
@@ -158,7 +177,7 @@ async def connect(database: str = DATABASE) -> asyncpg.Connection:
 
 
 # Applies the migrations of this project.
-def _migrate(database: str, code: Path) -> None:
+def migrate(database: str, code: Path = ROOT) -> None:
     """Bring a database of the load tests to the latest schema.
 
     Args:
@@ -179,14 +198,21 @@ async def reset_database(code: Path = ROOT) -> None:
     """Replace the working database with a copy of the prepared one.
 
     Args:
-        code: Directory with the migrations. They only go forward: after a test with
-            newer code, older code needs a new ``up``.
+        code: Directory with the version of the application.
+
+    Raises:
+        LoadTestError: If no database was prepared for this version.
     """
-    _migrate(TEMPLATE, code)
+    template = _name_template(code)
     connection = await connect("postgres")
     try:
+        if not await connection.fetchval(
+            "SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1)", template
+        ):
+            raise LoadTestError("Prepare a database for this version first: up --code")
+        migrate(template, code)
         await connection.execute(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
-        await connection.execute(f"CREATE DATABASE {DATABASE} TEMPLATE {TEMPLATE}")
+        await connection.execute(f"CREATE DATABASE {DATABASE} TEMPLATE {template}")
         # Otherwise the write of the copied files would happen during the test.
         await connection.execute("CHECKPOINT")
     finally:
@@ -238,8 +264,12 @@ def make_process_environment(settings: Settings) -> dict[str, str]:
     """
     values = {}
     for name, value in settings:
-        text = value.get_secret_value() if isinstance(value, SecretStr) else value
-        values[name.upper()] = str(text)
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        elif isinstance(value, tuple):
+            # Lists are written as in .env, with commas.
+            value = ",".join(str(item) for item in value)
+        values[name.upper()] = str(value)
     return os.environ | values
 
 
@@ -302,6 +332,7 @@ class Services:
         api_processes: int = 1,
         workers: int = 1,
         code: Path = ROOT,
+        website_port: int | None = None,
     ) -> None:
         """Prepare the programs without starting them.
 
@@ -311,6 +342,8 @@ class Services:
             api_processes: Number of Uvicorn worker processes.
             workers: Number of dispatch workers.
             code: Directory with the ``app`` package to run.
+            website_port: Serves the built website on this port, and passes requests
+                for the API on. No website when omitted.
         """
         self.settings = settings
         self._code = code
@@ -319,12 +352,29 @@ class Services:
         self.processes: dict[str, subprocess.Popen] = {}
         api = f"uvicorn app.main:app --host 127.0.0.1 --port {API_PORT}"
         api += " --timeout-graceful-shutdown 3"
+        # As in production: only TRUSTED_PROXIES decides whose headers count. Without
+        # this option, Uvicorn itself believes everybody who connects from this
+        # computer.
+        api += " --no-proxy-headers"
         if api_processes > 1:
             api += f" --workers {api_processes}"
-        self._commands = {"api": api, "publisher": "app.workers.outbox_publisher"} | {
+        modules = {"api": api, "publisher": "app.workers.outbox_publisher"} | {
             f"worker-{number}": "app.workers.dispatch_worker"
             for number in range(1, workers + 1)
         }
+        self._commands = {
+            name: [sys.executable, "-m", *module.split()]
+            for name, module in modules.items()
+        }
+        if website_port is not None:
+            frontend = code / "frontend"
+            self._commands["website"] = [
+                str(frontend / "node_modules" / ".bin" / "vite"),
+                "preview",
+                str(frontend),
+                "--host=127.0.0.1",
+                f"--port={website_port}",
+            ]
 
     # Lists the programs.
     @property
@@ -342,9 +392,10 @@ class Services:
         # Appending keeps the output of an earlier start in the same run.
         with open(self.log_directory / f"{name}.log", "a") as log:
             self.processes[name] = subprocess.Popen(
-                [sys.executable, "-m", *self._commands[name].split()],
+                self._commands[name],
                 cwd=self._code,
-                env=make_process_environment(self.settings),
+                env=make_process_environment(self.settings)
+                | {"BACKEND_URL": f"http://127.0.0.1:{API_PORT}"},
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 # Ctrl+C in the terminal must reach the harness only. It then stops
@@ -429,7 +480,11 @@ def _get_start_time(process_id: int) -> str:
         process_id: ID of the process.
     """
     return subprocess.run(
-        ["ps", "-o", "lstart=", "-p", str(process_id)], capture_output=True, text=True
+        ["ps", "-o", "lstart=", "-p", str(process_id)],
+        capture_output=True,
+        text=True,
+        # "ps" reports an error if the process is gone. That is an answer as well.
+        check=False,
     ).stdout.strip()
 
 

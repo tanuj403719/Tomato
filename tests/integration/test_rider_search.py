@@ -16,7 +16,7 @@ from app.models import Order, Rider
 from app.models.enums import DispatchStatus, OrderStatus, RiderAvailability
 from app.services import rider_locations
 from app.services.rider_locations import NearbyRider, RiderLocationService
-from tests.integration.factories import make_assigned_order
+from tests.integration.factories import cancelled_and_refunded, make_assigned_order
 from tests.integration.rider_locations import (
     RESTAURANT_LATITUDE,
     RESTAURANT_LONGITUDE,
@@ -188,13 +188,14 @@ async def test_only_active_orders_use_capacity(
 ) -> None:
     """Picked up orders count; delivered and cancelled ones do not."""
     [rider_id] = await add_riders(engine, redis, settings, [1], capacity=2)
-    for status, dispatch in (
-        (OrderStatus.DELIVERED, DispatchStatus.COMPLETED),
-        (OrderStatus.CANCELLED, DispatchStatus.CANCELLED),
+    for values in (
+        {
+            "current_status": OrderStatus.DELIVERED,
+            "dispatch_status": DispatchStatus.COMPLETED,
+        },
+        {**cancelled_and_refunded(), "dispatch_status": DispatchStatus.CANCELLED},
     ):
-        await add_orders(
-            engine, rider_id, 3, current_status=status, dispatch_status=dispatch
-        )
+        await add_orders(engine, rider_id, 3, **values)
     await add_orders(engine, rider_id, 1, current_status=OrderStatus.PICKED_UP)
 
     assert [rider.free_capacity for rider in await search(service)] == [1]

@@ -19,6 +19,17 @@ pytestmark = pytest.mark.integration
 TASK_02_REVISION = "35dac42b5e49"
 TASK_02B_REVISION = "200f115666b8"
 TASK_03_REVISION = "f38d714d3477"
+# The release before demonstrations were separated from each other.
+TASK_12_REVISION = "c5d2a8e6f314"
+# The release before restaurants had a time limit.
+TASK_15_REVISION = "d7e4b91c3a58"
+
+# Columns that newer migrations have added to existing tables, as an array in SQL.
+NEW_COLUMNS = (
+    "ARRAY['demo_session_id', 'home_address', 'home_latitude', 'home_longitude', "
+    "'acceptance_deadline', 'cancelled_at', 'cancellation_reason', "
+    "'rejection_reason', 'refunded_at']"
+)
 
 # Describes every column, constraint and index as text.
 SCHEMA_QUERY = text(
@@ -267,3 +278,98 @@ def test_outbox_migration_keeps_pending_events() -> None:
 
         command.downgrade(config, TASK_03_REVISION)
         assert asyncio.run(read_value(url, original_columns)) == event_before
+
+
+# Checks the newest update with data in the tables, as on a real server.
+def test_demo_migration_keeps_existing_rows() -> None:
+    """Everything of the previous release survives, and that release still works.
+
+    During an update, its programs may run for a moment longer. The same is true if the
+    new release has to be replaced by the old one. They do not know the new column.
+    """
+    # Every row as JSON, without the columns that are new.
+    all_rows = "SELECT jsonb_build_array({})::text".format(
+        ", ".join(
+            f"(SELECT jsonb_agg(to_jsonb(t) - {NEW_COLUMNS}) FROM {table} t)"
+            for table in ("customers", "restaurants", "riders", "orders")
+        )
+    )
+    # Written like the previous release does it: the new column is not mentioned.
+    add_order = (
+        "INSERT INTO orders (id, restaurant_id, customer_id, delivery_address, "
+        "delivery_latitude, delivery_longitude, total_amount, idempotency_key, "
+        "request_fingerprint) SELECT gen_random_uuid(), r.id, c.id, 'Street', 28, 77, "
+        "500, '{}', repeat('a', 64) FROM restaurants r, customers c"
+    )
+    with temporary_database() as url:
+        config = alembic_config(url)
+        command.upgrade(config, TASK_12_REVISION)
+        asyncio.run(
+            execute_sql(
+                url,
+                "INSERT INTO customers (id, name) VALUES (gen_random_uuid(), 'Ravi')",
+                "INSERT INTO riders (id, name) VALUES (gen_random_uuid(), 'Asha')",
+                "INSERT INTO restaurants (id, name, address, latitude, longitude) "
+                "VALUES (gen_random_uuid(), 'Kitchen', 'Street', 28, 77)",
+                add_order.format("key-1"),
+            )
+        )
+        before = asyncio.run(read_value(url, all_rows))
+        assert "key-1" in before
+
+        command.upgrade(config, "head")
+
+        assert asyncio.run(read_value(url, all_rows)) == before
+        asyncio.run(execute_sql(url, add_order.format("key-2")))
+        ordinary = "SELECT count(*) FROM orders WHERE demo_session_id IS NULL"
+        assert asyncio.run(read_value(url, ordinary)) == 2
+
+        command.downgrade(config, TASK_12_REVISION)
+        assert asyncio.run(read_value(url, "SELECT count(*) FROM orders")) == 2
+
+
+# Checks the update that adds time limits and refunds, in both directions.
+def test_refund_migration_never_times_out_old_orders() -> None:
+    """Orders that were paid before the update get no deadline, and stay as they are.
+
+    Going back is possible as well. The old release has no word for "refunded", so
+    such an order becomes a paid one again, which it was.
+    """
+    with temporary_database() as url:
+        config = alembic_config(url)
+        command.upgrade(config, TASK_15_REVISION)
+        asyncio.run(
+            execute_sql(
+                url,
+                "INSERT INTO customers (id, name) VALUES (gen_random_uuid(), 'Ravi')",
+                "INSERT INTO restaurants (id, name, address, latitude, longitude) "
+                "VALUES (gen_random_uuid(), 'Kitchen', 'Street', 28, 77)",
+                "INSERT INTO orders (id, restaurant_id, customer_id, delivery_address, "
+                "delivery_latitude, delivery_longitude, total_amount, idempotency_key, "
+                "request_fingerprint, payment_status, paid_at) "
+                "SELECT gen_random_uuid(), r.id, c.id, 'Street', 28, 77, 500, 'key', "
+                "repeat('a', 64), 'SUCCEEDED', now() - interval '1 day' "
+                "FROM restaurants r, customers c",
+            )
+        )
+
+        command.upgrade(config, "head")
+
+        state = (
+            "SELECT concat_ws(' ', current_status, payment_status, "
+            "coalesce(acceptance_deadline::text, 'no deadline')) FROM orders"
+        )
+        assert asyncio.run(read_value(url, state)) == "PLACED SUCCEEDED no deadline"
+
+        asyncio.run(
+            execute_sql(
+                url,
+                "UPDATE orders SET current_status = 'CANCELLED', "
+                "dispatch_status = 'CANCELLED', payment_status = 'REFUNDED', "
+                "refunded_at = now(), cancelled_at = now(), "
+                "cancellation_reason = 'RESTAURANT_ACCEPTANCE_TIMEOUT'",
+            )
+        )
+        command.downgrade(config, TASK_15_REVISION)
+        payment = "SELECT payment_status FROM orders"
+        assert asyncio.run(read_value(url, payment)) == "SUCCEEDED"

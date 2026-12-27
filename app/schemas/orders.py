@@ -8,7 +8,13 @@ from typing import Annotated, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, WithJsonSchema
 
 from app.models import Order
-from app.models.enums import DispatchStatus, OrderStatus, PaymentStatus
+from app.models.enums import (
+    CancellationReason,
+    DispatchStatus,
+    OrderStatus,
+    PaymentStatus,
+    RejectionReason,
+)
 from app.schemas.common import Location
 
 # Spaces around the text are removed before its length is checked, so an
@@ -65,6 +71,17 @@ class UpdateOrderStatusRequest(BaseModel):
     )
 
 
+# Describes why a restaurant says no.
+class RejectOrderRequest(BaseModel):
+    """The reason for a rejection. It is required, because the customer sees it."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"example": {"reason": "KITCHEN_TOO_BUSY"}}
+    )
+
+    reason: RejectionReason
+
+
 # Describes an order to its customer, restaurant or rider.
 class OrderResponse(BaseModel):
     """The current state of an order."""
@@ -82,6 +99,19 @@ class OrderResponse(BaseModel):
     delivery_address: str
     delivery_location: Location
     paid_at: datetime | None
+    acceptance_deadline: datetime | None = Field(
+        description="The restaurant must accept before this time. It starts with the "
+        "payment, and stays here afterwards"
+    )
+    cancelled_at: datetime | None
+    cancellation_reason: CancellationReason | None
+    rejection_reason: RejectionReason | None = Field(
+        description="What the restaurant said, after RESTAURANT_REJECTED"
+    )
+    refunded_at: datetime | None = Field(
+        description="When the money was given back. A cancelled order without it still "
+        "waits for its refund"
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -113,6 +143,21 @@ class OrderResponse(BaseModel):
                 lat=order.delivery_latitude, lng=order.delivery_longitude
             ),
             paid_at=order.paid_at,
+            acceptance_deadline=order.acceptance_deadline,
+            cancelled_at=order.cancelled_at,
+            cancellation_reason=order.cancellation_reason,
+            rejection_reason=order.rejection_reason,
+            refunded_at=order.refunded_at,
             created_at=order.created_at,
             updated_at=order.updated_at,
         )
+
+
+# Describes one page of a list of orders.
+class OrderListResponse(BaseModel):
+    """Some of the caller's orders, newest first."""
+
+    orders: list[OrderResponse]
+    next_cursor: str | None = Field(
+        description="Send it as `cursor` to get the next page. Null on the last page."
+    )

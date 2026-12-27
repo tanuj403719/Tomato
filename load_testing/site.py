@@ -78,9 +78,9 @@ class Site:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    # Creates an order that needs a rider.
-    async def make_ready_order(self) -> str:
-        """Place an order, pay for it, and prepare the food.
+    # Creates an order that waits for its restaurant.
+    async def make_paid_order(self) -> str:
+        """Place an order and pay for it. From now on, the restaurant's time is running.
 
         Returns:
             ID of the order.
@@ -91,6 +91,16 @@ class Site:
         assert answer is not None and answer.status == 201
         order_id = answer.json()["id"]
         await self.api.pay(order_id)
+        return order_id
+
+    # Creates an order that needs a rider.
+    async def make_ready_order(self) -> str:
+        """Place an order, pay for it, and prepare the food.
+
+        Returns:
+            ID of the order.
+        """
+        order_id = await self.make_paid_order()
         for status in ("ACCEPTED", "READY"):
             answer = await self.api.set_status(self.restaurant, order_id, status)
             assert answer is not None and answer.status == 200

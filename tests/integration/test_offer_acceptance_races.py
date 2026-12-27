@@ -59,6 +59,7 @@ from tests.integration.dispatch import (
     make_due,
     send_message,
 )
+from tests.integration.factories import cancelled_and_refunded
 from tests.integration.rider_locations import (
     add_riders,
     age_rider,
@@ -274,7 +275,7 @@ async def test_simultaneous_copies_of_a_request_all_succeed(
 @pytest.mark.parametrize(
     ("model", "values"),
     [
-        pytest.param(Order, {"current_status": OrderStatus.CANCELLED}, id="order"),
+        pytest.param(Order, cancelled_and_refunded(), id="order"),
         pytest.param(RiderOffer, {"status": OfferStatus.CANCELLED}, id="offer"),
         pytest.param(DispatchJob, {"finished_at": func.now()}, id="job"),
         pytest.param(
@@ -650,14 +651,16 @@ async def test_waiting_for_a_lock_is_limited(
     before = await load_state(engine, order_id)
     impatient = settings.model_copy(update={"offer_acceptance_timeout_seconds": 0.5})
 
-    async with open_started_client(create_app(impatient)) as impatient_client:
-        async with locked(engine, Rider, rider):
-            started_at = time.monotonic()
-            response = await accept(impatient_client, rider, offer_id)
-            duration = time.monotonic() - started_at
-            # The order was locked by the request. It must be free again.
-            async with asyncio.timeout(2), locked(engine, Order, order_id):
-                pass
+    async with (
+        open_started_client(create_app(impatient)) as impatient_client,
+        locked(engine, Rider, rider),
+    ):
+        started_at = time.monotonic()
+        response = await accept(impatient_client, rider, offer_id)
+        duration = time.monotonic() - started_at
+        # The order was locked by the request. It must be free again.
+        async with asyncio.timeout(2), locked(engine, Order, order_id):
+            pass
 
     assert response.status_code == 503
     assert 0.4 < duration < 2

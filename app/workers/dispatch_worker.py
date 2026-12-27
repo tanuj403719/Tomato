@@ -1,4 +1,9 @@
-"""Background worker that finds riders for orders.
+"""Background worker that finds riders for orders, and stops orders in time.
+
+It has six loops. Four of them look for riders: ``consumer``, ``scheduler``,
+``reconciler`` and ``cleanup``. ``acceptance timeouts`` cancels paid orders that no
+restaurant has accepted in time, and ``refunds`` gives their money back. These two use
+only PostgreSQL, so they also work while Redis is down.
 
 It runs in a process of its own, independent of the API and the publisher:
 
@@ -27,9 +32,13 @@ from app.dependencies.riders import create_rider_location_service
 from app.dependencies.tracking import create_tracking_notifier
 from app.exceptions.dispatch import RedisUnavailableError
 from app.repositories.redis_streams import DispatchConsumerRepository
+from app.repositories.worker_heartbeats import WorkerHeartbeatRepository, WorkerType
+from app.services.cancellation import AcceptanceTimeoutService
 from app.services.dispatch import DispatchService
 from app.services.dispatch_consumer import DispatchConsumerService
-from app.services.maintenance import DispatchReconciler, RiderCleanup
+from app.services.maintenance import DispatchReconciler, RedisCleanup
+from app.services.refunds import RefundService, SimulatedRefundProvider
+from app.services.worker_heartbeat import WorkerHeartbeat
 from app.workers.common import pause, stop_on_signals
 
 logger = logging.getLogger(__name__)
@@ -43,6 +52,7 @@ async def run_loop(
     stop: asyncio.Event,
     pause_seconds: float | None = None,
     wake: asyncio.Event | None = None,
+    heartbeat: WorkerHeartbeat | None = None,
 ) -> None:
     """Call ``work`` again and again, and survive every failure.
 
@@ -54,6 +64,7 @@ async def run_loop(
         pause_seconds: Time until the next round after one without work. By default,
             the poll interval of the scheduler.
         wake: Ends such a pause early. Pauses after a failure are never shortened.
+        heartbeat: Learns how each round went. It only passes that on.
     """
     if pause_seconds is None:
         pause_seconds = settings.dispatch_scheduler_poll_interval_seconds
@@ -61,7 +72,10 @@ async def run_loop(
     problem = None
     while not stop.is_set():
         try:
-            if await work(stop):
+            has_worked = await work(stop)
+            if heartbeat is not None:
+                heartbeat.succeeded(name)
+            if has_worked:
                 failures = 0
                 problem = None
                 continue
@@ -84,6 +98,8 @@ async def run_loop(
                 problem = "Unexpected error"
                 logger.exception(problem, extra={"loop": name})
 
+        if heartbeat is not None:
+            heartbeat.failed(name, problem)
         delay = calculate_retry_delay(
             failures,
             settings.dispatch_retry_base_seconds,
@@ -126,15 +142,16 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
         # Jobs of other workers and expired offers are still found by looking.
         has_new_job = asyncio.Event()
 
+        stream = DispatchConsumerRepository(
+            redis,
+            settings.redis_key_prefix,
+            settings.dispatch_stream_name,
+            settings.dispatch_consumer_group,
+            worker_id,
+        )
         consumer = DispatchConsumerService(
             session_factory,
-            DispatchConsumerRepository(
-                redis,
-                settings.redis_key_prefix,
-                settings.dispatch_stream_name,
-                settings.dispatch_consumer_group,
-                worker_id,
-            ),
+            stream,
             notifier,
             has_new_job.set,
             settings,
@@ -150,11 +167,37 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
         reconciler = DispatchReconciler(
             session_factory, notifier, has_new_job.set, settings, worker_id
         )
-        rider_cleanup = RiderCleanup(
+        redis_cleanup = RedisCleanup(
             session_factory,
             lambda session: create_rider_location_service(settings, session, redis),
+            stream,
             settings,
         )
+        timeouts = AcceptanceTimeoutService(
+            session_factory, notifier, settings, worker_id
+        )
+        refunds = RefundService(
+            session_factory, SimulatedRefundProvider(), notifier, settings, worker_id
+        )
+        reconcile_seconds = settings.dispatch_reconcile_interval_seconds
+        cleanup_seconds = settings.rider_cleanup_interval_seconds
+        poll_seconds = settings.dispatch_scheduler_poll_interval_seconds
+        heartbeat = WorkerHeartbeat(
+            WorkerHeartbeatRepository(redis, settings.redis_key_prefix),
+            WorkerType.DISPATCH_WORKER,
+            worker_id,
+            {
+                "consumer": settings.dispatch_stream_block_ms / 1000,
+                "scheduler": poll_seconds,
+                "reconciler": reconcile_seconds,
+                "cleanup": cleanup_seconds,
+                "acceptance timeouts": poll_seconds,
+                "refunds": poll_seconds,
+            },
+            settings,
+        )
+        # Registered last, so it says goodbye before the connections are closed.
+        await cleanup.enter_async_context(heartbeat.reporting())
         logger.info(
             "Dispatch worker started",
             extra={
@@ -163,18 +206,19 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
                 "offer_batch_size": settings.dispatch_offer_batch_size,
             },
         )
-        reconcile_seconds = settings.dispatch_reconcile_interval_seconds
-        cleanup_seconds = settings.rider_cleanup_interval_seconds
         # The block ends when all loops have ended.
         async with asyncio.TaskGroup() as loops:
             for loop in (
-                run_loop("consumer", consumer.consume, settings, stop),
+                run_loop(
+                    "consumer", consumer.consume, settings, stop, heartbeat=heartbeat
+                ),
                 run_loop(
                     "scheduler",
                     dispatch.process_due_jobs,
                     settings,
                     stop,
                     wake=has_new_job,
+                    heartbeat=heartbeat,
                 ),
                 run_loop(
                     "reconciler",
@@ -182,9 +226,29 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
                     settings,
                     stop,
                     reconcile_seconds,
+                    heartbeat=heartbeat,
                 ),
                 run_loop(
-                    "cleanup", rider_cleanup.clean_up, settings, stop, cleanup_seconds
+                    "cleanup",
+                    redis_cleanup.clean_up,
+                    settings,
+                    stop,
+                    cleanup_seconds,
+                    heartbeat=heartbeat,
+                ),
+                run_loop(
+                    "acceptance timeouts",
+                    timeouts.cancel_expired_orders,
+                    settings,
+                    stop,
+                    heartbeat=heartbeat,
+                ),
+                run_loop(
+                    "refunds",
+                    refunds.process_due_refunds,
+                    settings,
+                    stop,
+                    heartbeat=heartbeat,
                 ),
             ):
                 loops.create_task(loop)

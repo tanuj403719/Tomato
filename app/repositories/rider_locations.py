@@ -5,6 +5,11 @@ Two sorted sets are always changed together:
 - ``<prefix>:riders:geo``: rider ID -> position, as a geohash
 - ``<prefix>:riders:last_seen``: rider ID -> time of the last update, in ms
 
+Every demonstration has its own pair, ``<prefix>:demo-riders:<session ID>:geo`` and
+``...:last_seen``. A search looks only into one pair. If all riders shared one index,
+the nearest candidates could all belong to other demonstrations, and the few suitable
+riders behind them would never be examined.
+
 All times come from the clock of the Redis server, so application servers with
 slightly different clocks cannot disagree about who is online.
 """
@@ -22,8 +27,8 @@ from app.repositories.tracking_pubsub import rider_channel
 # happen between its steps. It must stay short, because everyone else waits.
 
 # KEYS: geo, last_seen. ARGV: rider ID, longitude, latitude, "1" to add a rider
-# who is not stored yet, channel for the notification. Returns the time in ms, or
-# nil if nothing was stored.
+# who is not stored yet, channel for the notification, seconds until both keys vanish
+# or "0" for never. Returns the time in ms, or nil if nothing was stored.
 #
 # The notification is part of the script, so it costs no further round trip. Redis
 # does not undo earlier steps if a later one fails. That is why the notification
@@ -36,6 +41,10 @@ local time = redis.call('TIME')
 local now = time[1] * 1000 + math.floor(time[2] / 1000)
 redis.call('GEOADD', KEYS[1], ARGV[2], ARGV[3], ARGV[1])
 redis.call('ZADD', KEYS[2], now, ARGV[1])
+if ARGV[6] ~= '0' then
+    redis.call('EXPIRE', KEYS[1], ARGV[6])
+    redis.call('EXPIRE', KEYS[2], ARGV[6])
+end
 redis.pcall('PUBLISH', ARGV[5], now)
 return now
 """
@@ -54,6 +63,12 @@ if #stale > 0 then
 end
 return #stale
 """
+
+# Redis deletes the positions of a demonstration by itself, this long after its last
+# update. So no list of demonstrations is needed to clean up, and nothing can be left
+# behind, however a demonstration ends. Much longer than the time after which a rider is
+# offline, so the last known position can still be shown.
+_DEMO_KEYS_LIFETIME_SECONDS = 3600
 
 
 # Describes what Redis knows about one rider.
@@ -111,11 +126,19 @@ def _to_milliseconds(redis_time: tuple[int, int]) -> int:
 
 # Reads and writes rider positions.
 class RiderLocationRepository:
-    """Redis operations on rider positions."""
+    """Redis operations on the positions of one scope.
+
+    The scope is either all ordinary riders, or the riders of one demonstration. An
+    object can only reach the keys of its own scope, so no method can mix them up.
+    """
 
     # Stores the client and prepares the keys and scripts.
     def __init__(
-        self, redis: Redis, key_prefix: str, inactivity_timeout_seconds: int
+        self,
+        redis: Redis,
+        key_prefix: str,
+        inactivity_timeout_seconds: int,
+        demo_session_id: uuid.UUID | None = None,
     ) -> None:
         """Create the repository.
 
@@ -123,16 +146,58 @@ class RiderLocationRepository:
             redis: The application's shared client.
             key_prefix: Start of every key name.
             inactivity_timeout_seconds: Age after which a position is stale.
+            demo_session_id: Demonstration whose riders are meant, or None for the
+                ordinary ones.
         """
         self._redis = redis
         self._key_prefix = key_prefix
-        self._geo_key = f"{key_prefix}:riders:geo"
-        self._last_seen_key = f"{key_prefix}:riders:last_seen"
+        self._demo_session_id = demo_session_id
+        riders = (
+            f"{key_prefix}:riders"
+            if demo_session_id is None
+            else f"{key_prefix}:demo-riders:{demo_session_id}"
+        )
+        self._geo_key = f"{riders}:geo"
+        self._last_seen_key = f"{riders}:last_seen"
+        self._timeout_seconds = inactivity_timeout_seconds
         self._timeout_ms = inactivity_timeout_seconds * 1000
+        self._keys_lifetime_seconds = (
+            0 if demo_session_id is None else _DEMO_KEYS_LIFETIME_SECONDS
+        )
         # Nothing is sent here. Calling a script sends only its hash, and the
         # full text just once, if Redis does not know it yet.
         self._save_script = redis.register_script(_SAVE_SCRIPT)
         self._remove_stale_script = redis.register_script(_REMOVE_STALE_SCRIPT)
+
+    # Switches to the riders who belong together.
+    def for_scope(self, demo_session_id: uuid.UUID | None) -> "RiderLocationRepository":
+        """Return a repository that sees only the riders of one scope.
+
+        Args:
+            demo_session_id: Demonstration, or None for ordinary riders. It must come
+                from a verified token or from PostgreSQL.
+
+        Returns:
+            This object if it has the right scope already, otherwise a new one that
+            shares the same client.
+        """
+        if demo_session_id == self._demo_session_id:
+            return self
+        return RiderLocationRepository(
+            self._redis, self._key_prefix, self._timeout_seconds, demo_session_id
+        )
+
+    # Forgets a whole demonstration.
+    async def remove_all(self) -> None:
+        """Delete every position of a demonstration that is over.
+
+        Raises:
+            ValueError: If this is the scope of the ordinary riders. Nobody may ever
+                delete all of them at once.
+        """
+        if self._demo_session_id is None:
+            raise ValueError("Only the riders of a demonstration can be removed")
+        await self._redis.delete(self._geo_key, self._last_seen_key)
 
     # Stores where a rider is and that they are online.
     async def save(
@@ -166,6 +231,7 @@ class RiderLocationRepository:
                 latitude,
                 int(add_unknown),
                 rider_channel(self._key_prefix, rider_id),
+                self._keys_lifetime_seconds,
             ],
         )
         if saved_at is None:

@@ -8,8 +8,12 @@ from dataclasses import dataclass
 
 from app.core.security import ActorRole
 from app.exceptions.auth import PermissionDeniedError
-from app.exceptions.orders import InvalidStatusTransitionError, OrderNotPaidError
-from app.models.enums import OrderStatus
+from app.exceptions.orders import (
+    AcceptanceExpiredError,
+    InvalidStatusTransitionError,
+    OrderNotPaidError,
+)
+from app.models.enums import CancellationReason, OrderStatus
 
 
 # Describes the one way to reach a status.
@@ -27,8 +31,9 @@ class TransitionRule:
 
 
 # The complete lifecycle, by requested status. PLACED is missing because only
-# creating an order leads there. CANCELLED is missing because nobody has decided
-# yet who may cancel, until when, and what happens to the money.
+# creating an order leads there. CANCELLED is missing because nobody can simply ask for
+# it. Rejecting needs a reason and causes a refund, so it is a request of its own, see
+# ``check_rejection``. The other way to CANCELLED is the deadline of the restaurant.
 TRANSITION_RULES = {
     OrderStatus.ACCEPTED: TransitionRule(OrderStatus.PLACED, ActorRole.RESTAURANT),
     OrderStatus.READY: TransitionRule(OrderStatus.ACCEPTED, ActorRole.RESTAURANT),
@@ -71,6 +76,49 @@ def check_transition(
         return False
     if current is not rule.previous:
         raise InvalidStatusTransitionError(current, requested)
+    if not is_paid:
+        raise OrderNotPaidError
+    return True
+
+
+# Decides about a request to reject an order.
+def check_rejection(
+    role: ActorRole,
+    current: OrderStatus,
+    cancellation_reason: CancellationReason | None,
+    is_paid: bool,
+) -> bool:
+    """Check whether a restaurant may still say no.
+
+    That is possible only between the payment and the acceptance. Without a payment, the
+    restaurant has nothing to decide yet. After the acceptance, the customer relies on
+    it.
+
+    The caller must already have checked that the order belongs to the restaurant.
+
+    Args:
+        role: Role of the actor.
+        current: Status the order has now.
+        cancellation_reason: Why it was cancelled, if it was.
+        is_paid: Whether the customer has paid at some time.
+
+    Returns:
+        True if the order must be cancelled, False if the restaurant rejected it before.
+
+    Raises:
+        PermissionDeniedError: If the actor is not a restaurant.
+        AcceptanceExpiredError: If the deadline has already cancelled the order.
+        InvalidStatusTransitionError: If the order was accepted before.
+        OrderNotPaidError: If the order has not been paid.
+    """
+    if role is not ActorRole.RESTAURANT:
+        raise PermissionDeniedError
+    if cancellation_reason is CancellationReason.RESTAURANT_REJECTED:
+        return False
+    if cancellation_reason is CancellationReason.RESTAURANT_ACCEPTANCE_TIMEOUT:
+        raise AcceptanceExpiredError
+    if current is not OrderStatus.PLACED:
+        raise InvalidStatusTransitionError(current, OrderStatus.CANCELLED)
     if not is_paid:
         raise OrderNotPaidError
     return True

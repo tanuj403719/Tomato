@@ -21,9 +21,11 @@ from app.db.postgres import is_postgres_outage
 from app.exceptions.dispatch import RedisUnavailableError
 from app.models import DispatchJob, Order, Restaurant, RiderOffer
 from app.models.enums import DispatchStatus, OrderStatus, PaymentStatus
+from app.repositories.demo_scopes import DemoScopeRepository
 from app.repositories.dispatch_jobs import ClaimedJob, DispatchJobRepository
 from app.repositories.orders import OrderRepository
 from app.repositories.rider_offers import RiderOfferRepository
+from app.repositories.riders import RiderRepository
 from app.services.rider_locations import RiderLocationService
 from app.services.tracking_notifier import TrackingNotifier
 
@@ -50,6 +52,26 @@ def needs_rider(order: Order) -> bool:
     )
 
 
+# Stops the search for a demonstration that is over.
+async def end_demo_dispatch(
+    jobs: DispatchJobRepository, order: Order, job: DispatchJob
+) -> None:
+    """Finish a job for good, without inventing anything about the order.
+
+    Nobody can act in this demonstration any more, so further attempts would go on
+    forever without result. ``dispatch_status`` becomes FAILED, which is true: the
+    search has ended without a rider. ``current_status`` stays READY, because the food
+    was neither delivered nor was the order cancelled.
+
+    Args:
+        jobs: Job queries of the current transaction.
+        order: Order that was locked before.
+        job: Its job, also locked.
+    """
+    order.dispatch_status = DispatchStatus.FAILED
+    await jobs.finish(job, "Demo session ended")
+
+
 # Describes what to search for.
 @dataclass(frozen=True)
 class SearchPlan:
@@ -60,12 +82,15 @@ class SearchPlan:
         longitude: Restaurant's longitude.
         asked: Riders who had an offer for this order before.
         rested: Those of them who may be asked again.
+        demo_session_id: Demonstration the order belongs to, or None. Only riders of
+            the same demonstration are searched.
     """
 
     latitude: float
     longitude: float
     asked: frozenset[uuid.UUID]
     rested: frozenset[uuid.UUID]
+    demo_session_id: uuid.UUID | None
 
 
 # Moves dispatch jobs forward, together with other workers.
@@ -119,8 +144,8 @@ class DispatchService:
         Raises:
             RedisUnavailableError: If a search failed because of Redis. The other
                 jobs were given back.
-            Exception: Any outage of PostgreSQL. Claimed jobs become due again
-                when their claims end.
+            Exception: Any outage of PostgreSQL. Claimed jobs are given back if
+                possible. Otherwise they become due when their claims end.
         """
         token = uuid.uuid4()
         lease_seconds = self._settings.dispatch_claim_lease_seconds
@@ -140,35 +165,77 @@ class DispatchService:
 
         redis_error = None
         remaining = list(jobs)
-        while (
-            remaining
-            and redis_error is None
-            and not stop.is_set()
-            # A job has three steps, each with its own time limit.
-            and time.monotonic() + 3 * self._timeout <= lease_end
-        ):
-            job = remaining.pop(0)
-            try:
-                await self._process(job, token)
-                # Once per job, after its last transaction. If nothing changed,
-                # whoever looks finds nothing new.
-                await self._notifier.order_changed(job.order_id)
-            except RedisUnavailableError as error:
-                # The other searches would fail too, each after a time limit.
-                redis_error = error
+        try:
+            while (
+                remaining
+                and redis_error is None
+                and not stop.is_set()
+                # A job has three steps, each with its own time limit.
+                and time.monotonic() + 3 * self._timeout <= lease_end
+            ):
+                job = remaining[0]
+                try:
+                    await self._process(job, token)
+                    # Once per job, after its last transaction. If nothing changed,
+                    # whoever looks finds nothing new.
+                    await self._notifier.order_changed(job.order_id)
+                except RedisUnavailableError as error:
+                    # The other searches would fail too, each after a time limit.
+                    redis_error = error
+                # Only now, so that a job which PostgreSQL interrupts is still in here.
+                remaining.pop(0)
+        except Exception:
+            await self._try_release(remaining, token)
+            raise
 
         if remaining:
-            async with self._transaction() as session:
-                await DispatchJobRepository(session).release(
-                    [job.id for job in remaining], token
-                )
-            logger.info(
-                "Jobs released",
-                extra={"worker": self._worker_id, "jobs": len(remaining)},
-            )
+            await self._release(remaining, token)
         if redis_error is not None:
             raise redis_error
         return True
+
+    # Gives back jobs that are not finished.
+    async def _release(self, jobs: Sequence[ClaimedJob], token: uuid.UUID) -> None:
+        """Make jobs due again at once, for this worker or another one.
+
+        Args:
+            jobs: Jobs that were claimed.
+            token: Token they were claimed with.
+        """
+        async with self._transaction() as session:
+            await DispatchJobRepository(session).release(
+                [job.id for job in jobs], token
+            )
+        logger.info(
+            "Jobs released", extra={"worker": self._worker_id, "jobs": len(jobs)}
+        )
+
+    # Gives jobs back after PostgreSQL has failed.
+    async def _try_release(self, jobs: Sequence[ClaimedJob], token: uuid.UUID) -> None:
+        """Try once to give jobs back, although PostgreSQL has just failed.
+
+        Often it was only slow for a moment. The customer then waits one second for the
+        next attempt, and not half a minute for the end of the claim. If this fails too,
+        nothing is lost: the claim ends by itself.
+
+        It is safe even if the failed transaction was saved after all. The job then no
+        longer has our token, and jobs with another token are never changed.
+
+        Args:
+            jobs: Jobs that were claimed and not finished.
+            token: Token they were claimed with.
+        """
+        try:
+            await self._release(jobs, token)
+        except Exception as error:  # noqa: BLE001 - the first error is the one that counts
+            logger.warning(
+                "Jobs not released, waiting for the end of the claim",
+                extra={
+                    "worker": self._worker_id,
+                    "jobs": len(jobs),
+                    "error_type": type(error).__name__,
+                },
+            )
 
     # Takes the next step for one job.
     async def _process(self, job: ClaimedJob, token: uuid.UUID) -> None:
@@ -241,6 +308,11 @@ class DispatchService:
                 # Riders can still accept. Never start a second round beside them.
                 order.dispatch_status = DispatchStatus.OFFER_PENDING
                 await jobs.schedule(row, deadline)
+            elif not await DemoScopeRepository(session).lock_if_active(
+                order.demo_session_id
+            ):
+                await end_demo_dispatch(jobs, order, row)
+                is_finished = True
             else:
                 order.dispatch_status = DispatchStatus.SEARCHING
                 plan = await self._make_plan(session, order, now)
@@ -282,6 +354,7 @@ class DispatchService:
                 for rider_id, ended_at in asked.items()
                 if ended_at + cooldown <= now
             ),
+            demo_session_id=order.demo_session_id,
         )
 
     # Second step: find riders. No transaction is open and nothing is locked.
@@ -314,6 +387,7 @@ class DispatchService:
                     plan.longitude,
                     limit=wanted,
                     excluded=plan.asked,
+                    demo_session_id=plan.demo_session_id,
                 )
                 if len(riders) < wanted and plan.rested:
                     chosen = {rider.rider_id for rider in riders}
@@ -322,6 +396,7 @@ class DispatchService:
                         plan.longitude,
                         limit=wanted - len(riders),
                         excluded=(plan.asked - plan.rested) | chosen,
+                        demo_session_id=plan.demo_session_id,
                     )
         # If PostgreSQL caused the timeout, the next transaction will show it.
         except (RedisError, TimeoutError) as error:
@@ -359,8 +434,13 @@ class DispatchService:
             elif deadline is not None:
                 await jobs.schedule(row, deadline)
                 message, extra = "Offers exist already", {}
-            elif rider_ids:
-                created = await offers.add_offers(order.id, rider_ids, now, now + ttl)
+            elif not await DemoScopeRepository(session).lock_if_active(
+                order.demo_session_id
+            ):
+                await end_demo_dispatch(jobs, order, row)
+                message, extra = "Dispatch job finished", {}
+            elif suitable := await self._keep_suitable(session, order, rider_ids):
+                created = await offers.add_offers(order.id, suitable, now, now + ttl)
                 order.dispatch_status = DispatchStatus.OFFER_PENDING
                 row.offer_round += 1
                 await jobs.schedule(row, now + ttl)
@@ -384,6 +464,35 @@ class DispatchService:
                     {"retry_in_seconds": round(delay, 2)},
                 )
         logger.info(message, extra=self._details(job) | extra)
+
+    # Checks the result of the search against PostgreSQL.
+    @staticmethod
+    async def _keep_suitable(
+        session: AsyncSession, order: Order, rider_ids: Sequence[uuid.UUID]
+    ) -> list[uuid.UUID]:
+        """Drop riders who must not or cannot take the order.
+
+        Redis only suggests riders. Here, PostgreSQL decides: the rider must have the
+        same scope as the order and a free place. So even a wrong entry in Redis can
+        never bring an order to a rider of another demonstration.
+
+        The riders are not locked. Whether there is still room is decided for good when
+        one of them accepts.
+
+        Args:
+            session: Session of the current transaction.
+            order: Order that was locked before.
+            rider_ids: Riders the search has found, nearest first.
+
+        Returns:
+            Those who may be asked, in the same sequence.
+        """
+        if not rider_ids:
+            return []
+        free = await RiderRepository(session).find_free_capacity(
+            rider_ids, order.demo_session_id
+        )
+        return [rider_id for rider_id in rider_ids if rider_id in free]
 
     # Plans another attempt after a technical problem.
     async def _record_failure(

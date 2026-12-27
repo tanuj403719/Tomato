@@ -32,6 +32,13 @@ class IdempotencyConflictError(ApplicationError):
     message = "Idempotency-Key was already used with a different request"
 
 
+# Raised when the bookmark for the next page is unusable.
+class InvalidCursorError(ApplicationError):
+    """The cursor of a list request was not issued by us."""
+
+    message = "Invalid cursor"
+
+
 # Raised when an order cannot go from its current status to the requested one.
 class InvalidStatusTransitionError(ApplicationError):
     """The requested status does not follow the current one."""
@@ -49,6 +56,13 @@ class InvalidStatusTransitionError(ApplicationError):
 
 # Raised when an unpaid order should move on.
 class OrderNotPaidError(ApplicationError):
-    """Payment has not succeeded, so the order cannot be accepted."""
+    """Payment has not succeeded, so the restaurant has nothing to decide yet."""
 
     message = "Order has not been paid"
+
+
+# Raised when a restaurant decides too late.
+class AcceptanceExpiredError(ApplicationError):
+    """The deadline for accepting or rejecting the order has passed."""
+
+    message = "The time to accept this order is over"

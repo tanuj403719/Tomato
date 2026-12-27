@@ -1,32 +1,12 @@
 """Tests of the evaluator tools that need no database."""
 
-import math
-
 import pytest
 
 from app.core.config import Settings
 from app.main import create_app
 from app.schemas.common import Location
 from app.services.eval import random_location_near
-from tests.helpers import open_client
-
-
-# Measures the distance between two points on the globe.
-def distance_km(first: Location, second: Location) -> float:
-    """Return the great-circle distance using the haversine formula.
-
-    Args:
-        first: One point.
-        second: Another point.
-    """
-    lat1, lng1, lat2, lng2 = map(
-        math.radians, (first.lat, first.lng, second.lat, second.lng)
-    )
-    a = (
-        math.sin((lat2 - lat1) / 2) ** 2
-        + math.cos(lat1) * math.cos(lat2) * math.sin((lng2 - lng1) / 2) ** 2
-    )
-    return 2 * 6371 * math.asin(math.sqrt(a))
+from tests.helpers import distance_km, open_client
 
 
 # Checks where restaurants can end up.

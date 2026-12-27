@@ -39,7 +39,19 @@ def make_request_table(requests: dict[str, Any]) -> str:
         requests: Part ``requests`` of a stage.
     """
     return make_table(
-        "request sent ok 403/409 failed per_s mean p50 p95 p99 max".split(),
+        [
+            "request",
+            "sent",
+            "ok",
+            "403/409",
+            "failed",
+            "per_s",
+            "mean",
+            "p50",
+            "p95",
+            "p99",
+            "max",
+        ],
         [
             [
                 name,
@@ -63,7 +75,7 @@ def make_duration_table(durations: dict[str, Any]) -> str:
         durations: Summaries by name.
     """
     return make_table(
-        "milliseconds count mean p50 p95 p99 max".split(),
+        ["milliseconds", "count", "mean", "p50", "p95", "p99", "max"],
         [
             [name, values["count"], *_duration_cells(values)]
             for name, values in durations.items()

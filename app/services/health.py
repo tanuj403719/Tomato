@@ -73,7 +73,7 @@ class HealthService:
                 await check()
         # Catching everything is deliberate: whatever the reason, a failed
         # check means "down" and must not crash the health endpoint.
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             # Log only the error type. The message may contain host names,
             # user names or other connection details.
             logger.warning(

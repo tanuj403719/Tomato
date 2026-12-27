@@ -2,12 +2,15 @@
 
 import hashlib
 import hmac
+import math
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+
+from app.schemas.common import Location
 
 
 # Opens an HTTP client that calls the application directly in memory.
@@ -63,3 +66,21 @@ def sign_webhook(raw_body: bytes, secret: str, timestamp: int | None = None) -> 
     message = f"{signed_at}.".encode() + raw_body
     signature = hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()
     return f"t={signed_at},v1={signature}"
+
+
+# Measures the distance between two points on the globe.
+def distance_km(first: Location, second: Location) -> float:
+    """Return the great-circle distance using the haversine formula.
+
+    Args:
+        first: One point.
+        second: Another point.
+    """
+    lat1, lng1, lat2, lng2 = map(
+        math.radians, (first.lat, first.lng, second.lat, second.lng)
+    )
+    a = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lng2 - lng1) / 2) ** 2
+    )
+    return 2 * 6371 * math.asin(math.sqrt(a))

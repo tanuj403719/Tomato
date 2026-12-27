@@ -313,7 +313,7 @@ async def run_everything(demo: Demo) -> None:
                 answer = await demo.set_status(demo.riders[actor], order_id, status)
                 answer.raise_for_status()
 
-    print(f"\nORDER_ID={first}    # the first order, for the SQL in README.md")
+    print(f"\nORDER_ID={first}    # the first order, for the SQL in docs/reference.md")
 
 
 # Leaves the interesting part to the user.

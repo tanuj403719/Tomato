@@ -7,7 +7,12 @@ from typing import Literal, Self
 from pydantic import BaseModel, Field
 
 from app.models import Order
-from app.models.enums import DispatchStatus, OrderStatus, PaymentStatus
+from app.models.enums import (
+    CancellationReason,
+    DispatchStatus,
+    OrderStatus,
+    PaymentStatus,
+)
 from app.repositories.rider_locations import RiderPosition
 
 
@@ -32,6 +37,7 @@ class TrackingState(BaseModel):
     status: OrderStatus
     payment_status: PaymentStatus
     dispatch_status: DispatchStatus
+    cancellation_reason: CancellationReason | None
     rider_id: uuid.UUID | None
     rider_location: RiderLocation | None = Field(
         description="Last known position. Old if rider_online is false"
@@ -69,6 +75,7 @@ class TrackingState(BaseModel):
             status=order.current_status,
             payment_status=order.payment_status,
             dispatch_status=order.dispatch_status,
+            cancellation_reason=order.cancellation_reason,
             rider_id=order.rider_id,
             rider_location=location,
             rider_online=rider_online,

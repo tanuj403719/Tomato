@@ -62,9 +62,7 @@ async def test_creates_the_requested_actors(
         assert len(await load(engine, model, ids)) == counts[kind]
         for actor in result[kind]:
             token = verify_access_token(actor["token"], SecretStr(JWT_SECRET))
-            assert token.actor == Actor(
-                id=uuid.UUID(actor["id"]), role=ROLES[kind]
-            )
+            assert token.actor == Actor(id=uuid.UUID(actor["id"]), role=ROLES[kind])
 
 
 # Checks the capacity of new riders.

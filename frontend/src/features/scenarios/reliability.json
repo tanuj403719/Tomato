@@ -1,0 +1,79 @@
+{
+  "source": "reports/final_benchmark_results.json",
+  "report": "reports/final_test_report.md",
+  "machine": {
+    "processor": "Apple M2",
+    "cores": "8",
+    "memory_gib": "8",
+    "system": "macOS 26.5.2",
+    "python": "3.12.12",
+    "low_power_mode": "on"
+  },
+  "outages": {
+    "tested_at": "2026-12-27T10:41:13+05:30",
+    "results": {
+      "redis_killed": {
+        "outage_seconds": 6.5,
+        "seconds_until_healthy": 0.12,
+        "seconds_until_no_backlog": 7.06,
+        "orders": {
+          "attempted": 16,
+          "worked": 16
+        },
+        "rule_violations": 0
+      },
+      "postgres_killed": {
+        "outage_seconds": 6.4,
+        "seconds_until_healthy": 0.52,
+        "seconds_until_no_backlog": 8.01,
+        "orders": {
+          "attempted": 39,
+          "worked": 0
+        },
+        "rule_violations": 0
+      }
+    }
+  },
+  "crashes": {
+    "tested_at": "2026-12-27T12:00:44+05:30",
+    "lease_seconds": 10.0,
+    "reconcile_seconds": 12.0,
+    "results": {
+      "publisher_before_sending": {
+        "seconds_until_recovered": 9.85,
+        "messages_in_redis": 1,
+        "dispatch_jobs": 1,
+        "is_delivered": true,
+        "rule_violations": 0
+      },
+      "publisher_after_sending": {
+        "seconds_until_recovered": 10.01,
+        "messages_in_redis": 2,
+        "dispatch_jobs": 1,
+        "is_delivered": true,
+        "rule_violations": 0
+      },
+      "worker_before_confirming": {
+        "seconds_until_recovered": 10.85,
+        "messages_in_redis": 1,
+        "dispatch_jobs": 1,
+        "is_delivered": true,
+        "rule_violations": 0
+      },
+      "worker_during_search": {
+        "seconds_until_recovered": 9.9,
+        "messages_in_redis": 1,
+        "dispatch_jobs": 1,
+        "is_delivered": true,
+        "rule_violations": 0
+      },
+      "message_lost": {
+        "seconds_until_recovered": 15.82,
+        "messages_in_redis": 0,
+        "dispatch_jobs": 1,
+        "is_delivered": true,
+        "rule_violations": 0
+      }
+    }
+  }
+}

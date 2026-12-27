@@ -1,17 +1,24 @@
-# Secrets: never commit real environment files, only the safe example.
+# Secrets: never commit real environment files, only the safe examples.
 .env
 .env.*
 *.env
 !.env.example
+!.env.production.example
 
 # Private keys and certificates, for example of a server
 *.pem
 *.key
 *.pfx
+*.p12
+id_rsa
+id_ed25519
 
 # Virtual environments
 .venv/
 venv/
+
+# Packages of the frontend: "npm ci" downloads them again
+node_modules/
 
 # Python caches and build output
 __pycache__/
@@ -25,22 +32,42 @@ dist/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
+frontend/coverage/
+*.tsbuildinfo
+
+# Results of the browser tests. Their recordings contain tokens of the test system.
+frontend/e2e-results/
+# The folders that Playwright uses when it is started without our settings
+frontend/playwright-report/
+frontend/test-results/
 
 # Logs, and results of a load test that was stopped while saving
 *.log
 *.tmp
 
 # Copies of the databases: they contain real data.
+/backups/
 # The schema is in migrations/ as Python files, so a .sql file here is most likely a dump.
 *.dump
+*.dump.gz
 *.sql
+*.sql.gz
 *.rdb
+# A backup that was interrupted, see deploy/backup.sh
+*.unfinished
+# This one contains no data. It creates an empty database on a new server.
+!deploy/postgres/create_application.sql
 
 # Operating system and editor files
 .DS_Store
 .idea/
 .vscode/
+*.swp
+# Personal settings of Claude Code
+.claude/settings.local.json
 
 # Passwords and logs of the load tests
 load_testing/.state/

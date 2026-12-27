@@ -10,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import Actor
 from app.exceptions.riders import RiderAccessDeniedError, RiderNotFoundError
-from app.repositories.rider_locations import RiderLocationRepository
+from app.models import Rider
+from app.repositories.rider_locations import RiderLocationRepository, RiderPosition
 from app.repositories.riders import RiderRepository
 from app.schemas.riders import MAX_LATITUDE
 
@@ -40,6 +41,22 @@ class NearbyRider:
     latitude: float
     longitude: float
     free_capacity: int
+
+
+# Describes how a rider is doing.
+@dataclass(frozen=True)
+class RiderStatus:
+    """What PostgreSQL and Redis know about one rider.
+
+    Attributes:
+        rider: The stored rider.
+        active_orders: Number of orders they are carrying.
+        position: Last known position, or None if there is none.
+    """
+
+    rider: Rider
+    active_orders: int
+    position: RiderPosition | None
 
 
 # Tracks where riders are and finds those near a restaurant.
@@ -91,26 +108,62 @@ class RiderLocationService:
 
         Raises:
             RiderAccessDeniedError: If the rider acts for someone else.
-            RiderNotFoundError: If the rider does not exist.
+            RiderNotFoundError: If the rider does not exist in the scope of the
+                token.
             redis.exceptions.RedisError: If the position was not stored.
         """
         if actor.id != rider_id:
             raise RiderAccessDeniedError
 
-        recorded_at = await self._locations.save(
+        # The signed scope of the token chooses the index. Below, PostgreSQL confirms
+        # that the rider really belongs there before they are added to it.
+        locations = self._locations.for_scope(actor.demo_session_id)
+        recorded_at = await locations.save(
             rider_id, latitude, longitude, add_unknown=False
         )
         if recorded_at is None:
             # The block returns the database connection to the pool before
             # Redis is called again.
             async with self._session.begin():
-                rider_exists = await self._riders.rider_exists(rider_id)
+                rider_exists = await self._riders.rider_exists(
+                    rider_id, actor.demo_session_id
+                )
             if not rider_exists:
                 raise RiderNotFoundError
-            recorded_at = await self._locations.save(
+            recorded_at = await locations.save(
                 rider_id, latitude, longitude, add_unknown=True
             )
         return recorded_at
+
+    # Describes a rider to themselves.
+    async def get_status(self, actor: Actor, rider_id: uuid.UUID) -> RiderStatus:
+        """Return how busy a rider is, and whether dispatch sees them as online.
+
+        The orders are counted in PostgreSQL, over all active ones. Counting them on a
+        page of the order list would be wrong as soon as there is a second page.
+
+        Args:
+            actor: The authenticated rider.
+            rider_id: Rider from the URL.
+
+        Returns:
+            The current state.
+
+        Raises:
+            RiderAccessDeniedError: If the rider asks about someone else.
+            RiderNotFoundError: If the rider does not exist.
+            redis.exceptions.RedisError: If nobody can say whether they are online.
+        """
+        if actor.id != rider_id:
+            raise RiderAccessDeniedError("You can only see your own status")
+        async with self._session.begin():
+            found = await self._riders.find_with_active_orders(rider_id)
+        if found is None:
+            raise RiderNotFoundError
+        rider, active_orders = found
+        # The stored scope, not that of the token, so this works for every rider.
+        position = await self._locations.for_scope(rider.demo_session_id).find(rider_id)
+        return RiderStatus(rider, active_orders, position)
 
     # Finds riders who could deliver an order.
     async def find_nearby_riders(
@@ -120,6 +173,7 @@ class RiderLocationService:
         radius_km: float | None = None,
         limit: int = 10,
         excluded: Collection[uuid.UUID] = frozenset(),
+        demo_session_id: uuid.UUID | None = None,
     ) -> list[NearbyRider]:
         """Return the nearest online riders with room for another order.
 
@@ -137,6 +191,9 @@ class RiderLocationService:
             limit: Most riders to return.
             excluded: Riders to leave out. They do not count towards the limit,
                 so farther riders are found in their place.
+            demo_session_id: Demonstration in which to search, or None for the
+                ordinary riders. Riders of another scope are neither returned nor do
+                they take up a place among the examined ones.
 
         Returns:
             Suitable riders, nearest first. Empty if there are none.
@@ -148,10 +205,11 @@ class RiderLocationService:
         # Examine more than needed, because some will be stale or full.
         count = min((limit + len(excluded)) * _WIDENING_FACTOR, self._max_candidates)
 
+        locations = self._locations.for_scope(demo_session_id)
         nearby: list[NearbyRider] = []
         checked: set[uuid.UUID] = set(excluded)
         while True:
-            online, may_have_more = await self._locations.search(
+            online, may_have_more = await locations.search(
                 latitude, longitude, radius, count
             )
             # Redis always starts from the nearest rider, so skip those who
@@ -161,7 +219,7 @@ class RiderLocationService:
             if new:
                 async with self._session.begin():
                     free_capacity = await self._riders.find_free_capacity(
-                        [rider.rider_id for rider in new]
+                        [rider.rider_id for rider in new], demo_session_id
                     )
                 nearby += [
                     NearbyRider(
@@ -192,10 +250,11 @@ class RiderLocationService:
 
     # Deletes the positions of riders who are offline.
     async def remove_stale_riders(self, age_seconds: int | None = None) -> int:
-        """Remove every stale rider from Redis, one batch at a time.
+        """Remove every stale ordinary rider from Redis, one batch at a time.
 
         Searches ignore stale riders anyway. Removing them keeps the index
-        small. Other Redis commands can run between two batches.
+        small. Other Redis commands can run between two batches. Positions of
+        demonstrations are not touched: Redis lets them expire by itself.
 
         Args:
             age_seconds: Remove only riders who were silent for longer than this.

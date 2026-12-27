@@ -635,9 +635,11 @@ async def test_tracking_does_not_wait_for_locks(
     """An order that is being changed can still be followed."""
     order_id, customer = await add_order(engine)
     order = await load_order(engine, order_id)
-    async with locked(engine, type(order), order_id):
-        async with follow(server, customer, order_id) as stream:
-            await stream.next("snapshot")
+    async with (
+        locked(engine, type(order), order_id),
+        follow(server, customer, order_id) as stream,
+    ):
+        await stream.next("snapshot")
 
 
 # --- Shutdown ---

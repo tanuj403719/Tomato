@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,6 +53,7 @@ class PaymentService:
         session: AsyncSession,
         repository: PaymentRepository,
         notifier: TrackingNotifier,
+        time_to_accept: timedelta,
     ) -> None:
         """Create the service.
 
@@ -59,10 +61,12 @@ class PaymentService:
             session: Session used to control the transaction.
             repository: Payment queries that use the same session.
             notifier: Tells customers who are watching about changes.
+            time_to_accept: How long a restaurant can accept a paid order.
         """
         self._session = session
         self._repository = repository
         self._notifier = notifier
+        self._time_to_accept = time_to_accept
 
     # Applies one successful payment.
     async def process_payment_succeeded(
@@ -70,8 +74,8 @@ class PaymentService:
     ) -> PaymentWebhookResult:
         """Record a payment event and mark its order as paid.
 
-        Only the payment state changes. The restaurant still has to accept the
-        order, and rider dispatch starts only when the order becomes READY.
+        The restaurant still has to accept the order, and its time to do so begins now.
+        Rider dispatch starts only when the order becomes READY.
 
         Args:
             event_id: ID chosen by the payment sender.
@@ -108,7 +112,9 @@ class PaymentService:
                 logger.warning("Payment amount mismatch", extra=log_details)
                 raise AmountMismatchError
 
-            already_paid = order.payment_status is PaymentStatus.SUCCEEDED
+            # Also true after a refund. A late or repeated event must never turn a
+            # refunded order into a paid one.
+            already_paid = order.payment_status is not PaymentStatus.PENDING
             is_new = await self._repository.add_event_if_new(
                 {
                     "external_event_id": event_id,
@@ -133,7 +139,7 @@ class PaymentService:
                 logger.warning("Payment for a cancelled order", extra=log_details)
                 raise OrderNotPayableError
 
-            await self._repository.mark_order_paid(order)
+            await self._repository.mark_order_paid(order, self._time_to_accept)
 
         # Logged after the block, so only once the change is really committed.
         logger.info("Payment recorded", extra=log_details)

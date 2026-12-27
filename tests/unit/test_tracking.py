@@ -45,6 +45,7 @@ def make_state(**overrides: Any) -> TrackingState:
         "rider_id": None,
         "rider_location": None,
         "rider_online": None,
+        "cancellation_reason": None,
         "updated_at": datetime(2026, 1, 1, tzinfo=UTC),
     }
     return TrackingState(**(values | overrides))
@@ -96,6 +97,7 @@ def test_state_has_exactly_the_documented_fields() -> None:
         "rider_id",
         "rider_location",
         "rider_online",
+        "cancellation_reason",
         "updated_at",
     }
 
