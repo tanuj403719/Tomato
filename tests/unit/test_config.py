@@ -15,7 +15,6 @@ PRODUCTION = {
     "payment_webhook_secret": "made-up-Gd6wP1fXk5Mv",
     "jwt_secret": "made-up-Tz8qB3nLr7Ch-Ws2jF9yDk4Xe",
     "demo_mode_enabled": True,
-    "demo_access_code": "made-up-Vb5sN0gQa8Ru",
     "operations_mode_enabled": True,
     "operations_access_code": "made-up-Jm1cE6hTo3Zi",
 }
@@ -37,33 +36,10 @@ def test_settings_do_not_reveal_credentials(unreachable_settings: Settings) -> N
         pytest.param(
             {"app_env": "production", "eval_api_enabled": True}, id="eval-in-prod"
         ),
-        pytest.param({"demo_mode_enabled": True}, id="demo-without-code"),
-        pytest.param(
-            {"demo_mode_enabled": True, "demo_access_code": "fake-secret"},
-            id="short-demo-code",
-        ),
-        pytest.param(
-            {
-                "app_env": "production",
-                "demo_mode_enabled": True,
-                "demo_access_code": "fake-secret-long-enough",
-                "demo_cookie_secure": False,
-            },
-            id="insecure-cookie-in-prod",
-        ),
         pytest.param({"operations_mode_enabled": True}, id="operators-without-code"),
         pytest.param(
             {"operations_mode_enabled": True, "operations_access_code": "fake-secret"},
             id="short-operator-code",
-        ),
-        pytest.param(
-            {
-                "demo_mode_enabled": True,
-                "demo_access_code": "fake-secret-long-enough",
-                "operations_mode_enabled": True,
-                "operations_access_code": "fake-secret-long-enough",
-            },
-            id="visitors-would-be-operators",
         ),
         pytest.param(
             {
@@ -138,6 +114,20 @@ def test_invalid_settings_are_rejected(invalid_values: dict[str, object]) -> Non
     assert "fake-secret" not in str(error.value)
 
 
+# Checks that a public demonstration needs no code.
+def test_demo_mode_needs_no_access_code(unreachable_settings: Settings) -> None:
+    """Switching it on is enough. A code left over in an old ``.env`` is ignored."""
+    values = unreachable_settings.model_dump() | {
+        "demo_mode_enabled": True,
+        "demo_access_code": "left-over",
+    }
+
+    settings = Settings(_env_file=None, **values)
+
+    assert settings.demo_mode_enabled is True
+    assert not hasattr(settings, "demo_access_code")
+
+
 # Checks the setup of a public demonstration.
 def test_strong_secrets_are_accepted_in_production() -> None:
     """With random secrets and secure cookies, both modes may run in production."""
@@ -164,7 +154,7 @@ def test_strong_secrets_are_accepted_in_production() -> None:
         ),
         ({"redis_url": "redis://redis:6379/0"}, "REDIS_URL"),
         ({"redis_url": "redis://:redis@redis:6379/0"}, "REDIS_URL"),
-        ({"demo_access_code": "change-me-change-me"}, "DEMO_ACCESS_CODE"),
+        ({"demo_cookie_secure": False}, "DEMO_COOKIE_SECURE"),
         ({"operations_access_code": "1212121212121212"}, "OPERATIONS_ACCESS_CODE"),
     ],
 )

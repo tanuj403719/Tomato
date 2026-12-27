@@ -5,7 +5,7 @@ import logging
 import uuid
 
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from pydantic import SecretStr
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -18,7 +18,7 @@ from app.repositories.attempts import AttemptRepository
 from app.schemas.common import Location
 from app.services import demo_sessions
 from tests.helpers import distance_km
-from tests.integration.conftest import DEMO_ACCESS_CODE, JWT_SECRET
+from tests.integration.conftest import JWT_SECRET
 from tests.integration.demo import (
     DEMO_HEADER,
     RESTAURANTS_PATH,
@@ -154,7 +154,7 @@ async def test_secrets_are_not_stored_or_logged(
     settings: Settings,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Neither the cookie, the code nor a token appears anywhere."""
+    """Neither the cookie nor a token appears anywhere."""
     with caplog.at_level(logging.DEBUG):
         body = (await request_demo(client)).json()
         await client.get(SESSION_PATH)
@@ -162,7 +162,7 @@ async def test_secrets_are_not_stored_or_logged(
         response = await request_demo(client)
     secret = response.cookies[SESSION_COOKIE]
 
-    hidden = [secret, DEMO_ACCESS_CODE, body["customers"][0]["token"]]
+    hidden = [secret, body["customers"][0]["token"]]
     logged = " ".join(str(record.__dict__) for record in caplog.records)
     stored = []
     async for key in redis.scan_iter(match=f"{settings.redis_key_prefix}:demo:*"):
@@ -178,42 +178,28 @@ async def test_secrets_are_not_stored_or_logged(
         assert text not in " ".join(stored)
 
 
-# Checks that a wrong code creates nothing.
-@pytest.mark.parametrize(
-    "access_code", ["", "wrong", DEMO_ACCESS_CODE + "x", DEMO_ACCESS_CODE[:-1], "ä€"]
-)
-async def test_wrong_code_is_refused(
-    client: AsyncClient, engine: AsyncEngine, access_code: str
-) -> None:
-    """The answer is 403, without a cookie and without new actors."""
-    before = await count_all(engine, Customer)
+# Checks that nobody has to know anything to start.
+async def test_everybody_may_start_a_demo(client: AsyncClient) -> None:
+    """No code is asked for. One that an old version of the website sends is ignored."""
+    response = await client.post(
+        SESSION_PATH, json={"access_code": "from-an-old-page"}, headers=DEMO_HEADER
+    )
 
-    response = await request_demo(client, access_code)
-
-    assert response.status_code == 403
-    assert response.json() == {"detail": "The access code is not correct"}
-    assert "set-cookie" not in response.headers
-    assert await count_all(engine, Customer) == before
-
-
-# Checks that a rejected code is not repeated to the caller.
-async def test_invalid_body_does_not_repeat_the_code(client: AsyncClient) -> None:
-    """A code that is too long is refused without being shown."""
-    response = await request_demo(client, "secret" * 50)
-
-    assert response.status_code == 422
-    assert "secretsecret" not in response.text
+    assert response.status_code == 201
+    assert SESSION_COOKIE in response.cookies
+    paths = (await client.get("/openapi.json")).json()["paths"]
+    assert "requestBody" not in paths[SESSION_PATH]["post"]
 
 
 # Checks that clicking again does not fill the database.
 async def test_repeated_start_keeps_the_session(
     client: AsyncClient, engine: AsyncEngine
 ) -> None:
-    """A visitor with a session gets the same one, even without the code."""
+    """A visitor with a session gets the same one."""
     first = (await request_demo(client)).json()
     before = await count_all(engine, Rider)
 
-    again = await request_demo(client, "does not matter now")
+    again = await request_demo(client)
 
     assert again.status_code == 200
     assert again.json()["id"] == first["id"]
@@ -277,9 +263,7 @@ async def test_changes_need_our_header(client: AsyncClient, method: str) -> None
     """The cookie alone cannot start or end a session."""
     await start_demo(client)
 
-    response = await client.request(
-        method, SESSION_PATH, json={"access_code": DEMO_ACCESS_CODE}
-    )
+    response = await client.request(method, SESSION_PATH)
 
     assert response.status_code == 403
     assert (await client.get(SESSION_PATH)).json()["session"] is not None
@@ -324,45 +308,47 @@ async def test_session_expires(settings: Settings) -> None:
         assert (await request_demo(other)).status_code == 201
 
 
-# Checks that guessing the code is hopeless.
-async def test_attempts_are_limited_per_address(settings: Settings) -> None:
-    """After too many attempts, even the right code is refused for a while."""
-    async with (
-        open_demo_app(settings, demo_max_attempts=2) as app,
-        open_browser(app) as browser,
-        open_browser(app, address="192.0.2.2") as other,
-    ):
-        for _ in range(2):
-            assert (await request_demo(browser, "wrong")).status_code == 403
-
-        blocked = await request_demo(browser)
-
-        assert blocked.status_code == 429
-        assert 1 <= int(blocked.headers["retry-after"]) <= 600
-        # Somebody else is not affected.
-        assert (await request_demo(other)).status_code == 201
-
-
-# Checks that a room full of people can come in.
-async def test_right_codes_do_not_count_as_attempts(settings: Settings) -> None:
-    """Many visitors behind one address: only wrong codes bring them to the limit."""
+# Checks that one visitor cannot take the places of all others.
+async def test_new_sessions_are_limited_per_address(
+    settings: Settings, engine: AsyncEngine
+) -> None:
+    """Without the cookie, somebody could start again and again. The address counts."""
+    before = await count_all(engine, Restaurant)
     async with open_demo_app(settings, demo_max_attempts=2) as app:
-        # Plays one more person in the same room.
-        async def visit(access_code: str) -> int:
-            """Return the status of an attempt to start.
+        # Plays one visitor with a new browser.
+        async def visit(address: str) -> Response:
+            """Return the answer to an attempt to start.
 
             Args:
-                access_code: Code that this person enters.
+                address: Network address of the visitor.
             """
-            async with open_browser(app) as browser:
-                return (await request_demo(browser, access_code)).status_code
+            async with open_browser(app, address=address) as browser:
+                return await request_demo(browser)
 
-        right, wrong = DEMO_ACCESS_CODE, "wrong"
-        assert [await visit(right) for _ in range(4)] == [201] * 4
+        answers = await asyncio.gather(*(visit("192.0.2.1") for _ in range(5)))
+        elsewhere = await visit("192.0.2.2")
 
-        # The right code in between forgives itself, but not the wrong ones.
-        answers = [await visit(code) for code in (wrong, right, wrong, right)]
-        assert answers == [403, 201, 403, 429]
+    assert sorted(answer.status_code for answer in answers) == [201] * 2 + [429] * 3
+    for blocked in answers:
+        if blocked.status_code == 429:
+            assert 1 <= int(blocked.headers["retry-after"]) <= 600
+            assert "set-cookie" not in blocked.headers
+    # Somebody else is not affected.
+    assert elsewhere.status_code == 201
+    # Three sessions with three restaurants each. The refused ones created nothing.
+    assert await count_all(engine, Restaurant) == before + 9
+
+
+# Checks that clicking again costs nothing.
+async def test_continuing_a_session_does_not_count(settings: Settings) -> None:
+    """Whoever has a session already can click as often as they like."""
+    async with (
+        open_demo_app(settings, demo_max_attempts=1) as app,
+        open_browser(app) as browser,
+    ):
+        answers = [(await request_demo(browser)).status_code for _ in range(4)]
+
+    assert answers == [201, 200, 200, 200]
 
 
 # Checks what happens if a counter ends at the wrong moment.

@@ -264,7 +264,11 @@ function OverviewContent() {
 /** Start page of the control center: how the visitor's demonstration is doing right now. */
 export function OperationsOverviewPage() {
   return (
-    <OperationsPage title={operationsPortal.name} description={operationsPortal.summary}>
+    <OperationsPage
+      title={operationsPortal.name}
+      description={operationsPortal.summary}
+      guide="overview"
+    >
       <OverviewContent />
     </OperationsPage>
   );

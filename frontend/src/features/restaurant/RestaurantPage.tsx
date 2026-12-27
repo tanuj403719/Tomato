@@ -382,7 +382,7 @@ function RestaurantKitchen() {
 /** Restaurant portal: which orders exist, and what to do next. */
 export function RestaurantPage() {
   return (
-    <PortalLayout portal={restaurantPortal} width="wide">
+    <PortalLayout portal={restaurantPortal} guide="restaurant" width="wide">
       <RestaurantKitchen />
     </PortalLayout>
   );

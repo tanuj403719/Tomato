@@ -110,7 +110,7 @@ export const multipleActors: ScenarioDefinition = {
   concept: "Many users at once, and everybody sees only what is theirs",
   description:
     "Three customers place four orders at three restaurants at the same moment. Two customers order at the same restaurant, and one customer orders at two. One rider delivers for two restaurants. Every customer follows their own order live.",
-  expectedSeconds: 10,
+  expectedSeconds: 13,
   maximumSeconds: 240,
   preconditions: ["workers", "free-riders", "time"],
   afterCancelling:

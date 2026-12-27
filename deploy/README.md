@@ -81,7 +81,7 @@ chmod 600 .env.production
 python3 -c "import re, secrets, pathlib; f = pathlib.Path('.env.production'); f.write_text(re.sub('(?m)=change-me$', lambda _: '=' + secrets.token_hex(24), f.read_text()))"
 ```
 
-Then open the file and read it once. `DEMO_ACCESS_CODE` is the code for the judges.
+Then open the file and read it once.
 
 **2. A temporary certificate.** Nginx does not start without one. This one is made by yourself, so browsers
 warn about it until the real one is installed:
@@ -129,15 +129,18 @@ After the first visit over HTTPS, browsers refuse to use the name without encryp
 
 ## Giving the demo to the judges
 
-- Send them the address **and** `DEMO_ACCESS_CODE`, for example in the submission form. Never put the code into the
-  public repository, on the website, into a screenshot or into the address itself.
-- One code is shared by all judges. Everybody who knows it can start a demonstration of their own, and sees nothing
-  of the others. At most 20 run at the same time (`DEMO_MAX_ACTIVE_SESSIONS`), and each ends after two hours. Whoever
-  closes the browser without clicking **End demo** keeps their place until then.
-- The code gives no other rights. Queues and workers of the whole system need `OPERATIONS_ACCESS_CODE`, which
+- Send them the address. They click **Start demo**, without a code or an account. Every page has a box **How to test**
+  with the steps.
+- Everybody who finds the address can start a demonstration of their own, and sees nothing of the others. At most
+  20 run at the same time (`DEMO_MAX_ACTIVE_SESSIONS`), and each ends after two hours. Whoever closes the browser
+  without clicking **End demo** keeps their place until then.
+- A demonstration gives no other rights. Queues and workers of the whole system need `OPERATIONS_ACCESS_CODE`, which
   judges do not need. The evaluator API, which hands out tokens to everybody, cannot be switched on here.
-- If the code has leaked: write a new one into `.env.production` and run `tomato up -d`. Demonstrations that are
-  already running go on until their end, at most two hours. If strangers occupy all places, allow more for that time.
+- One network address can start 10 new demonstrations in 10 minutes (`DEMO_MAX_ATTEMPTS`,
+  `DEMO_ATTEMPT_WINDOW_SECONDS`), and all visitors together 60 in an hour (`DEMO_MAX_NEW_SESSIONS_PER_HOUR`). Judges in
+  one building may share one address, so raise the first number for an event with many of them.
+- If strangers occupy all places, raise `DEMO_MAX_ACTIVE_SESSIONS` and run `tomato up -d`. In an emergency,
+  `DEMO_MODE_ENABLED=false` closes the demo for everybody.
 
 ## Everyday commands
 
@@ -221,7 +224,7 @@ works. For every night at 3:15, add this line with `crontab -e`, with your own f
 | Messages about READY orders | Redis | Repaired from PostgreSQL within about two minutes |
 | Positions of riders | Redis | Sent again within 5 seconds by every rider who is online |
 | Signs of life of the workers | Redis | Sent again within 5 seconds |
-| Which browser belongs to which demonstration | Redis | Visitors have to enter the code again and get a new demonstration. Their old orders stay in PostgreSQL |
+| Which browser belongs to which demonstration | Redis | Visitors have to click **Start demo** again and get a new demonstration. Their old orders stay in PostgreSQL |
 | Operators who are signed in, and counters of failed attempts | Redis | Sign in again. The counters start at zero |
 
 So Redis needs no backup. It still writes its changes to the disk every second (*append-only file*), so that a simple
@@ -282,7 +285,7 @@ the backup:
 
 ## Changing passwords
 
-- **`DEMO_ACCESS_CODE`, `OPERATIONS_ACCESS_CODE`, `REDIS_PASSWORD`:** change the file, then `tomato up -d --wait`.
+- **`OPERATIONS_ACCESS_CODE`, `REDIS_PASSWORD`:** change the file, then `tomato up -d --wait`.
 - **`JWT_SECRET`:** the same. All tokens become invalid. The website fetches new ones for running demonstrations.
 - **`PAYMENT_WEBHOOK_SECRET`:** the same, and at the same time at the payment sender.
 - **`POSTGRES_PASSWORD`:** PostgreSQL remembers the old one, so tell it first. Then change the file and run
@@ -303,10 +306,11 @@ learned to use only HTTPS for `localhost` would no longer open your development 
 
 ```bash
 cd frontend
-E2E_BASE_URL=https://127.0.0.1:8443 E2E_OWN_CERTIFICATE=1 E2E_ACCESS_CODE=THE_CODE npm run test:e2e
+E2E_BASE_URL=https://127.0.0.1:8443 E2E_OWN_CERTIFICATE=1 npm run test:e2e
 ```
 
-The tests start about 45 demonstrations within a few minutes, so raise `DEMO_MAX_NEW_SESSIONS_PER_HOUR` to 1000 for this trial.
+The tests start about 45 demonstrations within a few minutes, so raise `DEMO_MAX_NEW_SESSIONS_PER_HOUR` and
+`DEMO_MAX_ATTEMPTS` to 1000 for this trial.
 
 ## What this setup cannot do
 

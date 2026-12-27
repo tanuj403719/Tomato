@@ -248,16 +248,14 @@ class Settings(BaseSettings):
     # --- Demo mode ---
     # Off unless switched on. The website then offers a prepared demonstration.
     demo_mode_enabled: bool = False
-    # Visitors must enter it. Required, and long enough, once the mode is on.
-    demo_access_code: SecretStr = SecretStr("")
     # Every session ends after this time, however much it is used.
     demo_session_lifetime_seconds: int = Field(default=7200, ge=300, le=86400)
     # The browser gets new tokens through its session, so each one can be short.
     demo_token_lifetime_seconds: int = Field(default=900, ge=60, le=3600)
-    # Limits on what visitors can create, even with the right code.
+    # Limits on what visitors can create. Everybody may start a demonstration.
     demo_max_active_sessions: int = Field(default=5, ge=1, le=100)
     demo_max_new_sessions_per_hour: int = Field(default=20, ge=1, le=1000)
-    # Wrong codes, counted for each network address.
+    # New sessions of one network address within this many seconds.
     demo_max_attempts: int = Field(default=10, ge=1)
     demo_attempt_window_seconds: int = Field(default=600, ge=1)
     # What one session may do. One round of all twelve scenarios needs about 22.
@@ -292,7 +290,7 @@ class Settings(BaseSettings):
     # Off unless switched on. It shows operators the queues and workers of the whole
     # system. The control center of a demonstration works without it.
     operations_mode_enabled: bool = False
-    # Operators must enter it. Required, long enough, and not the code of the demo mode.
+    # Operators must enter it. Required, and long enough, once the mode is on.
     operations_access_code: SecretStr = SecretStr("")
     # After this time, an operator has to enter the code again.
     operations_session_lifetime_seconds: int = Field(default=1800, ge=60, le=14400)
@@ -438,8 +436,6 @@ class Settings(BaseSettings):
             "The password in DATABASE_URL": _read_password(self.database_url),
             "The password in REDIS_URL": _read_password(self.redis_url),
         }
-        if self.demo_mode_enabled:
-            secrets["DEMO_ACCESS_CODE"] = self.demo_access_code.get_secret_value()
         if self.operations_mode_enabled:
             secrets["OPERATIONS_ACCESS_CODE"] = (
                 self.operations_access_code.get_secret_value()
@@ -456,22 +452,19 @@ class Settings(BaseSettings):
             raise ValueError("; ".join(problems))
         return self
 
-    # Keeps the demo mode from being switched on without protection.
+    # Keeps the cookie of a demonstration from travelling without encryption.
     @model_validator(mode="after")
     def check_demo_mode(self) -> Self:
-        """Check the access code and the cookie of the demo mode.
+        """Check the cookie of the demo mode.
 
         Returns:
             The validated settings object.
 
         Raises:
-            ValueError: If the demo mode is on but not protected well enough.
+            ValueError: If the demo mode is on in production without a secure cookie.
         """
         if not self.demo_mode_enabled:
             return self
-        # Together with the limit on attempts, guessing is hopeless then.
-        if len(self.demo_access_code.get_secret_value()) < 16:
-            raise ValueError("DEMO_ACCESS_CODE must have at least 16 characters")
         if self.app_env == "production" and not self.demo_cookie_secure:
             raise ValueError("DEMO_COOKIE_SECURE must be true in production")
         return self
@@ -489,13 +482,9 @@ class Settings(BaseSettings):
         """
         if not self.operations_mode_enabled:
             return self
-        code = self.operations_access_code.get_secret_value()
-        if len(code) < 16:
+        # Together with the limit on attempts, guessing is hopeless then.
+        if len(self.operations_access_code.get_secret_value()) < 16:
             raise ValueError("OPERATIONS_ACCESS_CODE must have at least 16 characters")
-        # Every visitor of the demonstration knows that code. With the same one, all of
-        # them would be operators.
-        if code == self.demo_access_code.get_secret_value():
-            raise ValueError("OPERATIONS_ACCESS_CODE must differ from DEMO_ACCESS_CODE")
         if self.app_env == "production" and not self.operations_cookie_secure:
             raise ValueError("OPERATIONS_COOKIE_SECURE must be true in production")
         return self

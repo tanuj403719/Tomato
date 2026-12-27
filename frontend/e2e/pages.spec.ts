@@ -186,20 +186,18 @@ test("without a demo, every page explains how to start one", async ({ page }) =>
     "/operations/scenarios",
   ]) {
     await page.goto(path);
-    await expect(page.getByLabel("Access code"), path).toBeVisible();
+    await expect(page.getByRole("button", { name: "Start demo" }), path).toBeVisible();
   }
   await page.goto("/");
-  await expect(page.getByLabel("Access code")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start demo" })).toBeVisible();
   await inspect(page);
 });
 
 test("the main way through the website works with the keyboard alone", async ({
   page,
 }) => {
-  const { ACCESS_CODE } = await import("./environment.ts");
   await page.goto("/");
-  await page.getByLabel("Access code").focus();
-  await page.keyboard.type(ACCESS_CODE);
+  await page.getByRole("button", { name: "Start demo" }).focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("button", { name: "End demo" })).toBeVisible();
   const link = page.getByRole("link", { name: "Open Customer Portal" });

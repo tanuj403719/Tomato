@@ -4,7 +4,7 @@ import { LoadingState } from "@/components/common/LoadingState";
 import { Notice } from "@/components/common/Notice";
 import { Card } from "@/components/ui/card";
 import { useDemoSession } from "@/features/session/DemoSessionContext";
-import { StartDemoForm } from "@/features/session/StartDemoForm";
+import { StartDemoButton } from "@/features/session/StartDemoButton";
 
 /**
  * Shows its content only while a demo session is running, and otherwise how to start one.
@@ -51,7 +51,7 @@ export function RequireDemo({ children }: { children: ReactNode }) {
               ? "Its orders are no longer available here. A new session starts with new customers, restaurants and riders."
               : "You get three customers, three restaurants and three riders of your own for a limited time."}
           </p>
-          <StartDemoForm />
+          <StartDemoButton />
         </Card>
       );
     case "active":

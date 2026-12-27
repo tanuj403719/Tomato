@@ -130,7 +130,7 @@ test("the simulation ends together with the demo session", async () => {
 
   await act(() => router.navigate("/"));
   await user.click(await screen.findByRole("button", { name: "End demo" }));
-  await screen.findByLabelText("Access code");
+  await screen.findByRole("button", { name: "Start demo" });
   // Not only the messages end, but also the timers behind them.
   expect(stop).toHaveBeenCalledTimes(3);
   const count = backend.received("POST", new RegExp(id)).length;

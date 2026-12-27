@@ -127,7 +127,7 @@ The first start is described in [deploy/README.md](../deploy/README.md#first-sta
 
 - [ ] `.env.production` was created from `.env.production.example`, and every `change-me` was replaced by a random value of its own
 - [ ] `chmod 600 .env.production`, and the file is not in Git (`git status` does not show it)
-- [ ] The access code for judges is written down somewhere safe, and published nowhere
+- [ ] The limits for new demonstrations fit to the number of judges (`DEMO_MAX_ACTIVE_SESSIONS`, `DEMO_MAX_NEW_SESSIONS_PER_HOUR`, `DEMO_MAX_ATTEMPTS`). No code is needed any more
 - [ ] `OPERATIONS_MODE_ENABLED=false`, unless you need the queues of the whole system yourself
 - [ ] `DISPATCH_OFFER_BATCH_SIZE=3`, so that all three riders of a demonstration are asked at once
 - [ ] The two lines `HTTP_PORT` and `HTTPS_PORT` still have a `#` in front, so that everybody can reach the ports 80 and 443
@@ -157,6 +157,9 @@ Redis needs no backup: positions are sent again within seconds, and missing mess
 stream, the first offer came after 62 seconds.
 
 ## Blockers and open decisions
+
+**After Task 16.1:** the production containers were not started again with migration `e8f1a6c2d947`. Do that once before the deployment, as described in
+[deploy/README.md](../deploy/README.md#trying-it-on-your-own-computer).
 
 **Known critical errors in security or correctness: none.** See [security_review.md](security_review.md) and [final_test_report.md](final_test_report.md).
 

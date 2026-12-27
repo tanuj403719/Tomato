@@ -2,18 +2,10 @@
 
 import uuid
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field
 
 from app.models import Restaurant
 from app.schemas.common import Location
-
-
-# Describes the request for a new demo session.
-class StartDemoRequest(BaseModel):
-    """What a visitor must know to start the demonstration."""
-
-    # SecretStr keeps the code out of logs and error messages.
-    access_code: SecretStr = Field(max_length=200)
 
 
 # Describes an actor whom the visitor may play.

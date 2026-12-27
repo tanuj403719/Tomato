@@ -17,7 +17,12 @@ import { RequireDemo } from "@/features/session/RequireDemo";
 export function PerformancePage() {
   const { title, description } = operationsSections.performance;
   return (
-    <OperationsPage title={title} description={description} needsDemo={false}>
+    <OperationsPage
+      title={title}
+      description={description}
+      guide="performance"
+      needsDemo={false}
+    >
       <div className="space-y-6">
         <RequireDemo>
           <DemoPerformance />

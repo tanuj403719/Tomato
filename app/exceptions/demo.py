@@ -3,13 +3,6 @@
 from app.exceptions.base import ApplicationError, RateLimitError
 
 
-# Raised when the access code is wrong.
-class InvalidAccessCodeError(ApplicationError):
-    """The visitor does not know the access code."""
-
-    message = "The access code is not correct"
-
-
 # Raised when a request needs a session and there is none.
 class DemoSessionRequiredError(ApplicationError):
     """The session cookie is missing, unknown, expired or was ended."""

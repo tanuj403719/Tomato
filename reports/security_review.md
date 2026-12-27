@@ -39,7 +39,7 @@ project. An independent penetration test did not take place.
 | 1 | One demonstration could place any number of orders | High | 300 of 300 orders were created in 5.4 s | Exactly 100 are created, also if all requests arrive at once. The others get 429 |
 | 2 | One demonstration could open any number of live connections | High | 200 of 200 stayed open. 2,000 would have locked everybody out | 12, then 429 |
 | 3 | Requests could have any size, also without a login | High | 100 MB to the payment webhook: memory of the API from 80 to 422 MiB | 413 after 0.07 s or less, memory from 90 to 92 MiB |
-| 4 | An invented `X-Forwarded-For` gave a visitor a new "address" and so new attempts to guess the access code | High | After the limit was reached, 12 more guesses with invented addresses were checked | All 40 got 429. The header counts only if it comes from our own proxy |
+| 4 | An invented `X-Forwarded-For` gave a visitor a new "address" and so new attempts to guess the access code (which existed then) | High | After the limit was reached, 12 more guesses with invented addresses were checked | All 40 got 429. The header counts only if it comes from our own proxy |
 | 5 | A demonstration could send any number of requests per second | Medium | 500 position reports of one rider in 5.5 s were all processed | 17 were processed, 483 got 429. The same for acceptances and for the control center |
 | 6 | An order could still be created in the moment in which its demonstration ended | Medium | 48 of 240 orders, up to 25 ms too late | 0 of 240 |
 | 7 | Production mode accepted dangerous settings: the public test secret for payments, a signing secret of one repeated letter, databases without a password, payment messages of any age | Medium | The API started | The API does not start and names every problem, but no value |
@@ -77,11 +77,12 @@ Two questions are always answered separately. **Authentication:** who are you? (
 | `GET /api/orders` | Any token | Only the caller's own orders |
 | `GET /api/orders/{id}` | Any token | Only its customer, its restaurant, and its assigned rider |
 | `POST /api/orders/{id}/status` | Any token | Each step belongs to one of them, see [Orders](../docs/reference.md#change-the-status-post-apiordersorder_idstatus) |
+| `POST /api/orders/{id}/reject` | Token of a restaurant | Only its own order, only paid, only before accepting and before the deadline |
 | `GET /api/orders/{id}/track` | Customer token | Only the customer of this order |
 | `GET /api/riders/{id}`, `POST …/location`, `GET …/offers` | Rider token | Only this rider |
 | `POST /api/riders/{id}/offers/{offer}/accept` | Rider token | Only this rider, and only an offer to them |
 | `POST /api/payments/webhook` | Signature over time and body | The amount must be the one of the order |
-| `POST`, `GET`, `DELETE /api/demo/session` | Access code to start; then the cookie | Only the own session |
+| `POST`, `GET`, `DELETE /api/demo/session` | Nothing to start, only within the limits; then the cookie | Only the own session |
 | `GET /api/demo/restaurants`, `/api/demo/operations/…` (8 routes) | Cookie of a demonstration | Only the data of this demonstration. The server puts its ID into every query |
 | `POST /api/demo/orders/{id}/payment` | Cookie **and** customer token of the same demonstration | Only an order of this customer. The amount comes from the server |
 | `POST`, `DELETE /api/operations/session` | Operator code to sign in | Exists only if it is switched on |
@@ -105,22 +106,22 @@ changes.
 | SQL injection | Text of a user becomes part of a command for the database | All queries are built by SQLAlchemy with separate values. SQL written by hand contains only constants |
 | Cross-site scripting (XSS) | Text of a user runs as a program in the browser of somebody else | React writes text as text. HTML is built by hand only for map markers, from constants and a number. In addition, the Content Security Policy forbids foreign programs |
 | Cross-site request forgery (CSRF) | Another website sends requests with your cookie | Orders and riders use tokens in a header, which other websites do not have. Requests with a cookie need the header `X-Demo-Request`, and the cookie is `SameSite=Strict` |
-| Secrets in the browser | Code or token in `localStorage`, in an address or in the published files | Tokens are only in memory, the secret of the session is in an `HttpOnly` cookie. A browser test looks for all of them in the storage, in all requests and in all files |
+| Secrets in the browser | Operator code or token in `localStorage`, in an address or in the published files | Tokens are only in memory, the secret of the session is in an `HttpOnly` cookie. A browser test looks for tokens in the storage, in all requests and in all files |
 | Private data in logs and errors | Tokens, codes or addresses in the log | Tests look for them. Errors show no details of the program, `/health` says only "up" or "down" |
 | Invalid input | Impossible coordinates, negative amounts, huge numbers, unknown fields | Refused with 422 before anything happens |
 
 ## The public demonstration
 
-**The access code** is one shared password for all judges. It is stored only on the server (`DEMO_ACCESS_CODE`), it is compared in constant time, and
-after ten wrong codes in ten minutes, a network address has to wait. With at least 16 random characters, guessing is hopeless. Right codes do not
-count, so a room full of judges behind one address can come in.
+**No access code.** Everybody who opens the website can start a demonstration. Until 27 December 2026, a shared code was needed. It was removed so
+that judges can begin with one click. These protections remain or took its place:
 
-- **How to share it:** separately from the code, for example in the submission form. Not in the repository, the website, an address or a screenshot.
-- **What it means:** everybody who knows it can start a demonstration of their own. It does not say *who* somebody is, so one judge cannot be told from
-  another. If it leaks, it can be exchanged within a minute.
-- **What it does not open:** other demonstrations, ordinary orders, and the queues of the whole system.
+- **Isolation:** a demonstration opens nothing but itself: no other demonstration, no ordinary orders, and not the queues of the whole system.
+- **Limit per network address:** ten new demonstrations in ten minutes (`DEMO_MAX_ATTEMPTS`). Before, this counter counted wrong codes. Continuing a
+  running demonstration does not count.
+- **Limits for all together:** 20 demonstrations at the same time and 60 new ones per hour in the template for the server.
+- **Limits inside:** orders, requests, positions and live connections of each demonstration, as before.
 
-**The operator code** is independent of it. It must be another code, has limits of its own (5 attempts in 10 minutes), and its cookie is valid for
+**The operator code** protects the queues of the whole system. It must have at least 16 characters, has limits of its own (5 attempts in 10 minutes), and its cookie is valid for
 30 minutes. This cookie is signed and not stored anywhere. So a single operator cannot be signed out from outside, but changing the code or
 `JWT_SECRET` signs out everybody. **Judges do not need it.** If nobody needs the queues, leave the mode off, as in the template.
 
@@ -140,8 +141,9 @@ All limits, their values, and what happens if a limiter itself fails, are in the
 | Risk | What could happen | What to do |
 |---|---|---|
 | Attack from many computers at once (*distributed denial of service*) | The limits count per address, so thousands of addresses together can still overload a small server | Azure protects its network against simple floods. More would cost money. Accepted for a demonstration |
-| Somebody with the access code occupies all places | There are 20 places, and whoever knows the code can start as many demonstrations | Change the code, and raise `DEMO_MAX_ACTIVE_SESSIONS` until the old demonstrations have ended |
+| Strangers occupy all places | There are 20 places, and no code is needed. One address can take at most 10 in ten minutes, so it needs a little more than ten minutes for all. Several addresses are faster. Judges would then read "All demo places are in use" for up to two hours | Raise `DEMO_MAX_ACTIVE_SESSIONS` until the old demonstrations have ended, or lower `DEMO_MAX_ATTEMPTS`. Accepted, so that judges can begin with one click |
 | Tokens of ordinary actors cannot be taken back | A stolen one works until it expires (one day). On a public server there are none, because the evaluator API is off | Change `JWT_SECRET` |
+| A failed refund needs a person | After ten attempts the money stays with the shop until somebody runs `retry_refunds` | The control center shows the number. Simulated money only |
 | Backups are not encrypted | Whoever can read the files can read names and addresses. In the demonstration, these are invented | Only the owner may read them (`chmod 600`). Encrypt them before storing them elsewhere |
 | Connections between the containers are not encrypted | Only somebody with administrator rights on the server could listen | Accepted. It is the same computer |
 | Map images come from another server | It sees the network address of the visitor and the visible area | Described on the website's side in the [reference](../docs/reference.md#map). Another provider can be set |
@@ -155,7 +157,7 @@ The program checks the first seven itself and does not start otherwise.
 1. `APP_ENV=production`, `APP_DEBUG=false`, `EVAL_API_ENABLED=false`.
 2. `JWT_SECRET` and `PAYMENT_WEBHOOK_SECRET`: random, different, and never the public test value.
 3. Passwords for PostgreSQL and Redis.
-4. `DEMO_ACCESS_CODE` and `OPERATIONS_ACCESS_CODE`: random, at least 16 characters, different.
+4. `OPERATIONS_ACCESS_CODE`: random, at least 16 characters, if the operator mode is on.
 5. Cookies only over HTTPS (`DEMO_COOKIE_SECURE`, `OPERATIONS_COOKIE_SECURE`).
 6. An age limit for payment messages (`PAYMENT_WEBHOOK_TOLERANCE_SECONDS`).
 7. `TRUSTED_PROXIES` never contains "everybody".

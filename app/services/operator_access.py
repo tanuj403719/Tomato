@@ -19,8 +19,8 @@ class OperatorAccessService:
     """Exchanges the operator code for a signed proof that expires.
 
     Operators see the queues of the whole system. Therefore, they have a code of their
-    own. Nothing that belongs to a demonstration helps: neither its access code, nor its
-    cookie, nor the token of a customer, restaurant or rider.
+    own. Nothing that belongs to a demonstration helps: neither its cookie, nor the
+    token of a customer, restaurant or rider.
     """
 
     # Stores the code, the limits and the counter.

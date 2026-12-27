@@ -96,7 +96,7 @@ function RiderPageContent() {
 /** Rider portal: three riders with simulated phones, in one column for real phones. */
 export function RiderPage() {
   return (
-    <PortalLayout portal={riderPortal} width="narrow">
+    <PortalLayout portal={riderPortal} guide="rider" width="narrow">
       <RiderPageContent />
     </PortalLayout>
   );

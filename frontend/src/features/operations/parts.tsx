@@ -15,6 +15,8 @@ import {
   type CursorPages,
   type Freshness,
 } from "@/features/operations/useOperations";
+import type { GuideName } from "@/features/guide/guides";
+import { HowToTest } from "@/features/guide/HowToTest";
 import { DemoControls } from "@/features/session/DemoControls";
 import { RequireDemo } from "@/features/session/RequireDemo";
 import { formatNumber, formatTime } from "@/lib/format";
@@ -24,6 +26,8 @@ import { formatNumber, formatTime } from "@/lib/format";
 interface OperationsPageProps {
   title: string;
   description: string;
+  /** Which instructions belong to the page. */
+  guide: GuideName;
   /** False for pages that have something to show without a demonstration. */
   needsDemo?: boolean;
   children: ReactNode;
@@ -33,6 +37,7 @@ interface OperationsPageProps {
 export function OperationsPage({
   title,
   description,
+  guide,
   needsDemo = true,
   children,
 }: OperationsPageProps) {
@@ -44,6 +49,7 @@ export function OperationsPage({
         aside={<DemoControls showsScope />}
       />
       <div className="mt-6">
+        <HowToTest page={guide} />
         {needsDemo ? <RequireDemo>{children}</RequireDemo> : children}
       </div>
     </>

@@ -119,7 +119,7 @@ function RidersContent() {
 export function OperationsRidersPage() {
   const { title, description } = operationsSections.riders;
   return (
-    <OperationsPage title={title} description={description}>
+    <OperationsPage title={title} description={description} guide="riders">
       <RidersContent />
     </OperationsPage>
   );

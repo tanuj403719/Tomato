@@ -26,7 +26,6 @@ from app.repositories.demo_scopes import DemoScopeRepository
 from app.repositories.demo_sessions import DemoSession, DemoSessionRepository
 from app.services.maintenance import DispatchReconciler
 from tests.integration.acceptance import accept, load_state, offer_order
-from tests.integration.conftest import DEMO_ACCESS_CODE
 from tests.integration.database import wait_until_blocked
 from tests.integration.demo import (
     DEMO_HEADER,
@@ -740,11 +739,7 @@ async def test_old_session_without_record_must_start_again(
     found = await client.get(SESSION_PATH, headers=old_cookie)
     remains = await repository.find(secret)
     await repository.save(secret, old)
-    started = await client.post(
-        SESSION_PATH,
-        json={"access_code": DEMO_ACCESS_CODE},
-        headers=DEMO_HEADER | old_cookie,
-    )
+    started = await client.post(SESSION_PATH, headers=DEMO_HEADER | old_cookie)
 
     assert found.json() == {"session": None}
     assert remains is None

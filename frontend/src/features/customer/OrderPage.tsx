@@ -161,7 +161,7 @@ function CustomerOrder({ orderId }: { orderId: string }) {
 export function OrderPage() {
   const { orderId = "" } = useParams();
   return (
-    <PortalLayout portal={customerPortal} width="narrow">
+    <PortalLayout portal={customerPortal} guide="customerOrder" width="narrow">
       <CustomerOrder orderId={orderId} />
     </PortalLayout>
   );

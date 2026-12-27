@@ -179,7 +179,7 @@ function ActivityContent() {
 export function ActivityPage() {
   const { title, description } = operationsSections.activity;
   return (
-    <OperationsPage title={title} description={description}>
+    <OperationsPage title={title} description={description} guide="activity">
       <ActivityContent />
     </OperationsPage>
   );

@@ -15,7 +15,6 @@ from app.schemas.demo import (
     DemoSessionResponse,
     RestaurantListResponse,
     RestaurantResponse,
-    StartDemoRequest,
 )
 from app.schemas.orders import OrderResponse
 from app.services.demo_payments import DemoPaymentService
@@ -41,22 +40,19 @@ class DemoSessionController:
 
     # Handles one request to start a demonstration.
     async def start(
-        self, current_secret: str | None, request: StartDemoRequest, client: str
+        self, current_secret: str | None, client: str
     ) -> tuple[str, DemoSessionResponse, bool]:
         """Start a session or continue the current one.
 
         Args:
             current_secret: Value of the visitor's cookie, or None.
-            request: Validated request body.
             client: The visitor's network address.
 
         Returns:
             The value for the cookie, the response body, and whether the session is
             new.
         """
-        secret, session, created = await self._service.start(
-            current_secret, request.access_code, client
-        )
+        secret, session, created = await self._service.start(current_secret, client)
         return secret, await self.describe(session), created
 
     # Handles one request to end a demonstration.

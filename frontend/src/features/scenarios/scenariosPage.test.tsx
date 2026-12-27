@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { scenarios } from "@/features/scenarios/scenarios";
-import { ACCESS_CODE, startFakeBackend, type FakeBackend } from "@/test/fakeBackend";
+import { startFakeBackend, type FakeBackend } from "@/test/fakeBackend";
 import { startFakeDispatcher } from "@/test/fakeDispatcher";
 import { installFakeLocks } from "@/test/fakeLocks";
 import { renderApp } from "@/test/renderApp";
@@ -55,7 +55,7 @@ function steps(): string[] {
   );
 }
 
-test("without a demo, there is the form to start one, and the reliability tests", async () => {
+test("without a demo, there is the button to start one, and the reliability tests", async () => {
   renderApp("/operations/scenarios");
   expect(await screen.findByText("Start a demo session first")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Start Complete/ })).toBeNull();
@@ -63,7 +63,6 @@ test("without a demo, there is the form to start one, and the reliability tests"
     screen.getByRole("heading", { name: "And when something breaks?" }),
   ).toBeVisible();
 
-  await userEvent.type(screen.getByLabelText("Access code"), ACCESS_CODE);
   await userEvent.click(screen.getByRole("button", { name: "Start demo" }));
   await card("Complete Delivery Journey");
 });
@@ -272,14 +271,13 @@ test("ending the demo ends the run, and the next demo begins without it", async 
   await pass(4);
   await act(() => router.navigate("/"));
   await userEvent.click(screen.getByRole("button", { name: "End demo" }));
-  await screen.findByLabelText("Access code");
+  await screen.findByRole("button", { name: "Start demo" });
   expect(screen.queryByRole("complementary", { name: "Demo scenario" })).toBeNull();
 
   backend.requests = [];
   await pass(10);
   expect(backend.received("POST", /./)).toEqual([]);
 
-  await userEvent.type(screen.getByLabelText("Access code"), ACCESS_CODE);
   await userEvent.click(screen.getByRole("button", { name: "Start demo" }));
   await act(() => router.navigate("/operations/scenarios"));
   await card("Complete Delivery Journey");

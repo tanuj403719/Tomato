@@ -1,4 +1,4 @@
-"""Limits on how often somebody may guess a code, counted in Redis."""
+"""Limits on how often a network address may try something, counted in Redis."""
 
 from redis.asyncio import Redis
 
@@ -38,8 +38,8 @@ class AttemptRepository:
 
         Args:
             redis: Shared Redis client.
-            name: Start of the keys. Each kind of code needs a name of its own, so that
-                attempts at one do not count for the other.
+            name: Start of the keys. Each kind of attempt needs a name of its own, so
+                that one does not count for the other.
         """
         self._name = name
         self._count = redis.register_script(_COUNT_SCRIPT)

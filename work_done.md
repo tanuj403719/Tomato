@@ -3864,3 +3864,160 @@ What was tested in detail, and what was not: [final_test_report.md](reports/fina
 - During a failure of Redis, demonstrations cannot be started and not be paid. Orders are still accepted and are dispatched afterwards.
 - Not tested: a restart of the whole server, the speed of a real processor from Intel or AMD (the images were tried out in emulation), a day of continuous traffic, and an
   attack from many computers.
+
+---
+
+## Task 16.1: Acceptance timeout, automatic refunds and several actors
+
+### What is new, in simple words
+
+- A restaurant has **120 seconds** to accept a paid order. Imagine a parking meter: the end of the time is printed on the ticket (in PostgreSQL), so it
+  does not matter whether the inspector (the worker) takes a break.
+- A restaurant can **reject** a paid order, and must say why.
+- In both cases the order is cancelled and the customer gets the simulated money back **exactly once**.
+- Every demonstration has **three customers, three restaurants and three riders**, and the control center shows them together.
+- Five new scenarios, twelve in total.
+
+### All states
+
+| Kind | Possible changes |
+|---|---|
+| Order | `PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED`, and new: `PLACED → CANCELLED` |
+| Payment | `PENDING → SUCCEEDED`, and new: `SUCCEEDED → REFUND_PENDING → REFUNDED`, or `REFUND_PENDING → REFUND_FAILED → REFUND_PENDING` if a person starts it again |
+
+### How a timeout and a refund run
+
+1. The first successful payment stores `acceptance_deadline`. A repeated message changes nothing.
+2. The dispatch worker looks for orders whose deadline has passed. It locks each one, and asks the clock of the database.
+3. One transaction stores the status `CANCELLED`, the reason, the history, and one row in `refunds`. Either all of it is stored, or nothing.
+4. The worker takes the refund, asks the payment system **outside** any transaction, and stores `REFUNDED`.
+5. The customer hears of both steps over the live connection. The page says "refunded" only after step 4.
+
+**Why a Saga, and not one big transaction?** A database cannot undo something in another system. So each step is stored alone, and a step that has to be
+taken back gets a second step that balances it. Here, the refund balances the payment.
+
+### Important new parts of the backend
+
+| Part | What it does, and why | When it runs, and what it needs | If something goes wrong |
+|---|---|---|---|
+| `cancel_paid_order` in `app/services/cancellation.py` | Cancels an order and requests the refund. One function for both reasons, so they can never differ | In the transaction of the caller, with the order locked | The caller's transaction is undone completely |
+| `AcceptanceTimeoutService.cancel_expired_orders` | Finds and cancels overdue orders | In a loop of the dispatch worker. Needs PostgreSQL only; the message for the customer goes through Redis | An error is logged, and the next round tries again |
+| `OrderService.reject_order` in `app/services/orders.py` | The rejection by a restaurant | `POST /api/orders/{id}/reject` | 403, 404 or 409 with a reason |
+| `RefundRepository` in `app/repositories/refunds.py` | All SQL about refunds: `add`, `claim`, `complete`, `record_failure`, `give_up`, `restart` | Called by the services | Rules in the database refuse impossible states |
+| `RefundService.process_due_refunds` in `app/services/refunds.py` | Carries refunds out | In a loop of the dispatch worker | Pauses of 2, 4, 8 … up to 300 seconds, then `REFUND_FAILED` after 10 attempts |
+| `SimulatedRefundProvider` | Plays the payment system. The same ID always gets the same answer | Called by `RefundService`. No real money | A real one could be put in its place later |
+| `app/commands/retry_refunds.py` | Lists failed refunds and starts them again with `--apply` | Only when a person starts it | Without `--apply` it changes nothing |
+| `create_demo_actors` in `app/services/demo_actors.py` | Creates the nine people and places of a demonstration | At the start of a demonstration | Stored in one transaction with the session |
+
+### Important new parts of the website
+
+| Part | What it does |
+|---|---|
+| `useChosenActor`, `ActorSelector` | Choose a customer, restaurant or rider. Only a number is in the address, never a token |
+| `AcceptanceCountdown`, `useSecondsLeft` | Count down to the deadline of the backend. They only show; the backend decides |
+| `RejectOrder` | The question for the reason |
+| `CancellationNotice`, `RefundPanel` | Why it was cancelled, and where the money is |
+| `scenarios/refundBlocks.ts` and five files in `scenarios/definitions/` | The new scenarios |
+
+### Database
+
+Migration `e8f1a6c2d947`. `orders` got `acceptance_deadline`, `cancelled_at`, `cancellation_reason`, `rejection_reason` and `refunded_at`; `customers` got a home
+address. New tables: `refunds` (at most one per order) and `refund_events` (every attempt). Two small partial indexes contain only what waits: open
+deadlines and unfinished refunds. Orders that were paid before the update have no deadline and are never cancelled by it.
+
+### Protection against doing something twice
+
+| Danger | Protection |
+|---|---|
+| Acceptance and timeout at the same moment | Both lock the row of the order first. Before the deadline only accepting is possible, from the deadline on only cancelling |
+| Two workers, or five rejections at once | `FOR UPDATE SKIP LOCKED` and the lock of the order. The second one sees "already cancelled" |
+| Two refunds | `UNIQUE (order_id)`, a token of the worker, and the ID of the refund as key for the payment system |
+| A crash between payment system and database | The refund is tried again with the same ID |
+| Redis is down | Timeouts and refunds need only PostgreSQL. The page of the customer catches up |
+
+### What happens if no rider accepts?
+
+An offer lasts 30 seconds. After that, the worker asks riders who were not asked yet, and then the same ones again after a break of 30 seconds. If nobody is
+suitable (offline, too far away, or with three orders), it looks again every 5 seconds. It never gives up, and there is **no** refund in this case: the
+food exists already, and nobody has decided what should happen to it. The order stays `READY`, visible under "Awaiting a rider".
+
+### Problems and solutions
+
+| Problem | Solution |
+|---|---|
+| Firefox refuses to open port 4190, because it is on its list of ports of other services | The website of the isolated system uses 4200 now, or `--website-port` |
+| An older error: a simulated payment was sometimes answered with 503, although it was stored | A time stamp was read after its transaction. It is loaded in time now, with a test |
+| A test of the race between restaurant and worker failed on a very busy computer: the worker had only 0.1 s to finish | The test now lets the worker finish. What it checks is unchanged |
+
+### Assumptions and limitations
+
+- Customers cannot cancel an order themselves. An **unpaid** order has no time limit.
+- The time limit also applies to orders of the evaluator API. Its requests and answers only got additional fields.
+- After the first refund, a release from before this task cannot be put back, because it does not know the new payment statuses.
+- After `REFUND_FAILED`, a person has to start `retry_refunds`. Nobody is informed by mail.
+
+### Test results of Task 16.1 (27 December 2026)
+
+| Tests | Result |
+|---|---|
+| Backend | 1,392 passed, 0 failed, with at most three groups at the same time. With eight groups at once on a busy laptop, up to four tests that measure time failed, different ones each time |
+| Website | 358 passed, 0 failed. Types, ESLint, Prettier and build without a message |
+| Chromium with the real system, port 4200 | 46 passed, 0 failed, in 7.5 minutes. All twelve scenarios, also with a look into the database |
+| Firefox, port 4200 | 8 of 8 tests about sessions and isolation |
+| `load_testing crashes` | A worker killed before it could record a refund: one refund, one success. A deadline that passed without a worker: cancelled and refunded 1.4 s after its start |
+| `load_testing races` | One result for every order. The first run reported one acceptance after the deadline: see below |
+
+**What the race run had found.** The rule in the test compared the deadline with the time at which the history was written. The backend reads the clock first and writes
+afterwards. In a repetition, the difference was 1.6 milliseconds. So the backend was right, and the rule now allows one second between both. The exact limit is checked by
+the integration tests.
+
+**Not tested again after this task:** the production containers, WebKit, and the load profiles. No new performance numbers were measured.
+
+---
+
+## Task 16.2: Demo without a code, and instructions on every page
+
+### What is new, in simple words
+
+- **No access code any more.** Everybody clicks **Start demo** and gets a demonstration of their own. Before, it was a room with a lock. Now it is a museum
+  with free entry, but still with a counter at the door, so that nobody can take all the places.
+- **A notice on the landing page** says what is simulated (people and places) and what is real (requests, decisions, live tracking).
+- **A box "How to test"** on all twelve pages: what the page shows, the steps, the expected result, and the next page. It can be closed.
+
+### The important decision: what the counter counts now
+
+`DEMO_MAX_ATTEMPTS` counted *wrong codes* of a network address. Without a code there are none, so the limit would have protected nothing. It now counts
+*new demonstrations* of a network address: 10 in 10 minutes. Clicking again while a demonstration is running does not count. The name of the setting stayed the
+same, so existing settings files still work. A `DEMO_ACCESS_CODE` that is left in an old `.env` is ignored.
+
+### New and changed parts
+
+| Part | What it does |
+|---|---|
+| `_limit_new_sessions` in `app/services/demo_sessions.py` | Counts a new demonstration of an address, and answers 429 if there were too many. Replaces the check of the code |
+| `StartDemoButton` | The button. Shows the answer of the server if a limit is reached. Replaces the form `StartDemoForm` |
+| `frontend/src/features/guide/guides.ts` | The texts of all pages in one file |
+| `HowToTest` | Draws the box. Without a running demonstration it shows nothing, because the page then only offers to start one |
+
+### What did not change
+
+Separate demonstrations, tokens, the cookie, the header `X-Demo-Request`, all quotas, the operator code, and the evaluator API, which stays impossible in
+production.
+
+### Remaining risk
+
+Somebody who wants to can now occupy places without knowing anything: one address needs a little more than ten minutes for all 20. See
+[security_review.md](reports/security_review.md#remaining-risks).
+
+### Test results (27 December 2026)
+
+| Tests | Result |
+|---|---|
+| Backend, in three groups | 1,383 passed, 0 failed |
+| Website | 373 passed. Types, ESLint, Prettier and build without a message |
+| Chromium with the real system | 42 passed, 0 failed, with all twelve scenarios. Without the 4 tests in `failures.spec.ts`, which need the control server of `load_testing stack` |
+
+**Found on the way, not changed:** `test_demo_cleanup.py` fails if it runs *after* `test_outbox_publisher.py`, because that one leaves a rejected event in the
+shared test database. In the normal order of pytest, this does not happen.
+
+**Not tested again:** the production containers, and the load tests.

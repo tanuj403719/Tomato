@@ -13,14 +13,11 @@ export const DEMO_HEADER = { "X-Demo-Request": "1" };
  *
  * The answer also sets a cookie with the secret of the session. It is HttpOnly, so no JavaScript
  * can read it, including ours.
- *
- * @param accessCode - Code the visitor received. It is sent in the body, never in the address,
- *   because addresses end up in logs and in the history of the browser.
  */
-export async function startDemoSession(accessCode: string): Promise<DemoSession> {
+export async function startDemoSession(): Promise<DemoSession> {
   const { data } = await publicApiClient.post<DemoSession>(
     "/api/demo/session",
-    { access_code: accessCode },
+    undefined,
     { headers: DEMO_HEADER },
   );
   return data;

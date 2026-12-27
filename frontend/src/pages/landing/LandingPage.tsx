@@ -1,3 +1,4 @@
+import { Info } from "lucide-react";
 import { Link } from "react-router";
 import { SystemStatusPanel } from "@/features/health/SystemStatusPanel";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
@@ -24,7 +25,19 @@ export function LandingPage() {
             delivery in real time. Look at it from four sides: customer, restaurant, rider
             and dispatcher.
           </p>
-          <div className="mt-8">
+          <p
+            role="note"
+            className="mt-6 flex max-w-xl items-start gap-3 rounded-md border bg-card px-4 py-3 text-sm"
+          >
+            <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+            <span>
+              Tomato Live currently uses simulated customer, restaurant and rider data.
+              All requests, dispatch decisions and live tracking updates are processed by
+              the actual backend. Follow the instructions provided on each page to explore
+              the system.
+            </span>
+          </p>
+          <div className="mt-6">
             <DemoPanel />
           </div>
           <Link

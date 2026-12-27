@@ -11,9 +11,9 @@ import { operationsPath } from "@/features/operations/sections";
 import { useDemoSession } from "@/features/session/DemoSessionContext";
 import { DemoTimeLeft } from "@/features/session/DemoTimeLeft";
 import { EndDemoButton } from "@/features/session/EndDemoButton";
-import { StartDemoForm } from "@/features/session/StartDemoForm";
+import { StartDemoButton } from "@/features/session/StartDemoButton";
 
-/** Entrance to the demonstration: the access code first, and then the way to the portals. */
+/** Entrance to the demonstration: the button that starts it, and then the way to the portals. */
 export function DemoPanel() {
   const { demo } = useDemoSession();
   switch (demo.status) {
@@ -44,7 +44,7 @@ export function DemoPanel() {
               The demo session has ended. You can start a new one.
             </p>
           )}
-          <StartDemoForm />
+          <StartDemoButton />
         </>
       );
     case "active":

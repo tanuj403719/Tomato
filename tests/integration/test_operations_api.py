@@ -102,11 +102,7 @@ async def test_control_center_needs_a_demo_session(
     headers = {"Cookie": "tomato_demo_session=guessed"}
     assert (await client.get(path, headers=headers)).status_code == 401
 
-    session = await client.post(
-        SESSION_PATH,
-        json={"access_code": "integration-test-access-code"},
-        headers=DEMO_HEADER,
-    )
+    session = await client.post(SESSION_PATH, headers=DEMO_HEADER)
     token = session.json()["restaurants"][0]["token"]
     client.cookies.clear()
     answer = await client.get(path, headers={"Authorization": f"Bearer {token}"})

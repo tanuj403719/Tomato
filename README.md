@@ -25,11 +25,12 @@ start a complete system of its own, with its own databases. It uses no settings 
 ```bash
 uv sync
 (cd frontend && npm ci && npm run build)
-uv run python -m load_testing stack --env isolated --access-code choose-at-least-16-characters
+uv run python -m load_testing stack --env isolated
 ```
 
-Open <http://127.0.0.1:4200>, enter the code that you have just chosen, and click **Start demo**. You get a
+Open <http://127.0.0.1:4200> and click **Start demo**. No code and no account is needed. You get
 three customers, three restaurants and three riders of your own. Other visitors have theirs, and nobody sees the others.
+Every page has a box **How to test** with the steps, the expected result and the next page.
 
 | | Do this | You see | It shows |
 |---|---|---|---|
@@ -370,7 +371,8 @@ npm ci
 npm run dev
 ```
 
-Open <http://localhost:5173>, and enter the `DEMO_ACCESS_CODE` from your `.env`.
+Open <http://localhost:5173> and click **Start demo**. If the page says that the demo is switched off, set `DEMO_MODE_ENABLED=true` and
+`DEMO_COOKIE_SECURE=false` in your `.env` and restart the backend.
 
 **To stop:** Ctrl+C in each terminal, then `docker compose stop`. Your data stays.
 
@@ -385,8 +387,8 @@ Open <http://localhost:5173>, and enter the `DEMO_ACCESS_CODE` from your `.env`.
 | Dispatch Control Center | `/operations` | Overview, fleet map, orders, riders, activity, performance |
 | Demo scenarios | `/operations/scenarios` | [Twelve situations](#the-twelve-scenarios) at the push of a button |
 
-A demo lasts two hours and survives a reload. The riders are simulated by the browser tab, so keep it visible. Neither the access code nor
-a token is stored in the browser. [More about the website](docs/reference.md#frontend)
+A demo lasts two hours and survives a reload. The riders are simulated by the browser tab, so keep it visible. No token
+is stored in the browser. [More about the website](docs/reference.md#frontend)
 
 ### The twelve scenarios
 
@@ -399,14 +401,14 @@ is shortened: if a rule says 30 seconds, the scenario waits for 30 seconds.
 | **Three Riders, One Order** | Three simultaneous acceptances, exactly one winner | 5 s |
 | **Offer Expiration and Retry** | Nobody answers, and the search goes on by itself | 40 s |
 | **Offline Rider Detection** | A phone goes silent and gets no more offers after 60 seconds | 65 s |
-| **Rider Capacity Enforcement** | A rider with three orders is full, and the fourth goes to somebody else | 10 s |
+| **Rider Capacity Enforcement** | A rider with three orders is full, and the fourth goes to somebody else | 20 s |
 | **Duplicate Order Protection** | The same order arrives several times and is created once | 2 s |
 | **Nearby Rider Selection** | Only riders inside the search radius are asked | 5 s |
 | **Restaurant Acceptance Timeout** | Nobody accepts a paid order. After the real two minutes it is cancelled and refunded | 125 s |
-| **Restaurant Rejection and Refund** | The restaurant rejects a paid order. The customer gets the money back exactly once | 5 s |
-| **Multiple Customers and Restaurants** | Three customers, three restaurants and four orders at once, without mixing anything up | 45 s |
+| **Restaurant Rejection and Refund** | The restaurant rejects a paid order. The customer gets the money back exactly once | 3 s |
+| **Multiple Customers and Restaurants** | Three customers, three restaurants and four orders at once, without mixing anything up | 13 s |
 | **Restaurant Acceptance Near Timeout** | Accepting just before, exactly at, and after the deadline. There is always one result only | 130 s |
-| **Duplicate Refund Protection** | The same order is rejected five times at once. One refund | 10 s |
+| **Duplicate Refund Protection** | The same order is rejected five times at once. One refund | 7 s |
 
 [How to use them, and what they cannot do](docs/reference.md#demo-scenarios)
 
@@ -468,8 +470,8 @@ Public visitors cannot start such failures. The page **Performance** shows the s
   32 routes with wrong, missing and foreign tokens.
 - **Demonstrations never meet.** The server finds a visitor's demo through an HttpOnly cookie that no script can read. No address or
   parameter can name another one.
-- **No secrets in the website:** neither the access code nor a token is in its files, in an address or in the browser's storage.
-- **Limits:** requests, orders, live connections and attempts per demo and per network address, and at most 64 KiB per request.
+- **No secrets in the website:** no token is in its files, in an address or in the browser's storage.
+- **Limits:** requests, orders and live connections per demo, new demos per network address and in total, and at most 64 KiB per request.
 - **Production refuses weak settings:** default passwords, short secrets, debug output and the evaluator API stop the start.
 - **Payments** need a valid signature, the right amount and a fresh timestamp. Each counts once.
 

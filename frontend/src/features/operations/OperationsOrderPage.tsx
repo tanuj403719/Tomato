@@ -300,6 +300,7 @@ export function OperationsOrderPage() {
     <OperationsPage
       title="Order details"
       description="How this order travelled through the system, from the kitchen to its rider."
+      guide="order"
     >
       <OrderContent key={orderId} orderId={orderId} />
     </OperationsPage>

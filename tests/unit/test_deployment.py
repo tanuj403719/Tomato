@@ -95,7 +95,6 @@ def test_untouched_template_is_refused(
         ("PAYMENT_WEBHOOK_SECRET", "PAYMENT_WEBHOOK_SECRET is a public example value"),
         ("POSTGRES_PASSWORD", "The password in DATABASE_URL is a public example value"),
         ("REDIS_PASSWORD", "The password in REDIS_URL is a public example value"),
-        ("DEMO_ACCESS_CODE", "DEMO_ACCESS_CODE is a public example value"),
     ],
 )
 def test_every_forgotten_value_is_noticed(

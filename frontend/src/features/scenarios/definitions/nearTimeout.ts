@@ -27,7 +27,7 @@ export const nearTimeout: ScenarioDefinition = {
   concept: "A clear boundary, and row locks when two sides act at once",
   description:
     "Three paid orders wait for the same restaurant. It accepts the first one seconds before the deadline, the second one exactly at the deadline, and the third one too late. No order may ever be both accepted and cancelled.",
-  expectedSeconds: 125,
+  expectedSeconds: 130,
   maximumSeconds: 300,
   preconditions: ["workers", "time"],
   afterCancelling:

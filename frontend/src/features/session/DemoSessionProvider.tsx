@@ -77,15 +77,12 @@ export function DemoSessionProvider({ children }: { children: ReactNode }) {
     setActors({ sessionId: data.id, ...createActors(queryClient, data) });
   }
 
-  const start = useCallback(
-    async (accessCode: string) => {
-      const session = await startDemoSession(accessCode);
-      // An older question may still be on its way, and its answer would be "no session".
-      await queryClient.cancelQueries({ queryKey: SESSION_KEY });
-      queryClient.setQueryData(SESSION_KEY, session);
-    },
-    [queryClient],
-  );
+  const start = useCallback(async () => {
+    const session = await startDemoSession();
+    // An older question may still be on its way, and its answer would be "no session".
+    await queryClient.cancelQueries({ queryKey: SESSION_KEY });
+    queryClient.setQueryData(SESSION_KEY, session);
+  }, [queryClient]);
 
   const end = useCallback(async () => {
     await endDemoSession();

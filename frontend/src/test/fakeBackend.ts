@@ -22,8 +22,6 @@ import type {
 } from "@/types/api";
 import type { RefundStepType, RefundTrace } from "@/types/operations";
 
-export const ACCESS_CODE = "right-access-code";
-
 /** Seconds without a location after which a rider counts as offline. */
 const ONLINE_SECONDS = 60;
 /** The three restaurants of every session, in the sequence of the backend. */
@@ -515,9 +513,6 @@ export class FakeBackend {
         return [204, ""];
       }
       if (this.session) return [200, this.renewTokens()];
-      if ((body as { access_code: string }).access_code !== ACCESS_CODE) {
-        throw new Refusal(403, "The access code is not correct");
-      }
       return [201, this.startSession()];
     }
     if (path.startsWith("/api/operations/")) {

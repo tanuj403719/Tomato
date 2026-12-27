@@ -200,11 +200,6 @@ def parse_arguments() -> argparse.Namespace:
         "stack", parents=[shared], help="run everything with the website, for a browser"
     )
     stack.add_argument(
-        "--access-code",
-        required=True,
-        help="code that starts a demo there, at least 16 characters",
-    )
-    stack.add_argument(
         "--website-port",
         type=_between(1024, 65535, int),
         default=WEBSITE_PORT,
@@ -308,7 +303,7 @@ def execute(arguments: argparse.Namespace) -> None:
     if arguments.command == "stack":
         uvloop.run(prepare_stack())
         run_stack(
-            create_stack_settings(arguments.access_code, **dict(arguments.setting)),
+            create_stack_settings(**dict(arguments.setting)),
             arguments.website_port,
         )
         return

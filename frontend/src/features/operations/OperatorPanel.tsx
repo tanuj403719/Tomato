@@ -46,7 +46,7 @@ function OperatorSignIn() {
         value={code}
         onChange={(event) => setCode(event.target.value)}
         className="min-w-52 grow"
-        hint="Not the same as the access code of the demo."
+        hint="Only for operators. The demo does not need it."
       />
       <Button type="submit" disabled={isPending} className="mt-7">
         {isPending ? "Checking…" : "Sign in"}

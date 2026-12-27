@@ -1,6 +1,5 @@
 """Rules for starting, reading and ending demo sessions."""
 
-import hmac
 import logging
 import secrets
 import time
@@ -9,16 +8,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.security import Actor, ActorRole, create_access_token
-from app.exceptions.demo import (
-    DemoFullError,
-    DemoRateLimitError,
-    InvalidAccessCodeError,
-)
+from app.exceptions.demo import DemoFullError, DemoRateLimitError
 from app.models import DemoSessionRecord, Restaurant
 from app.repositories.actors import ActorRepository
 from app.repositories.demo_scopes import DemoScopeRepository
@@ -75,7 +69,7 @@ class DemoSessionService:
         """Create the service.
 
         Args:
-            settings: Access code, limits and the demonstration area.
+            settings: Limits and the demonstration area.
             database: Database session used to control the transactions.
             sessions: Connects cookies with sessions, in Redis.
             scopes: The lasting records, using the same database session.
@@ -91,25 +85,25 @@ class DemoSessionService:
 
     # Starts a demonstration, or continues the visitor's current one.
     async def start(
-        self, current_secret: str | None, access_code: SecretStr, client: str
+        self, current_secret: str | None, client: str
     ) -> tuple[str, DemoSession, bool]:
         """Create a session with three customers, three restaurants and three riders.
 
+        Everybody may start one. The limits keep a visitor from taking all places.
         The checks go from cheap to expensive, and the database is used only when all
         of them have passed. A visitor who already has a session keeps it, so clicking
         again creates nothing.
 
         Args:
             current_secret: Secret from the visitor's cookie, or None.
-            access_code: Code the visitor entered.
             client: The visitor's network address.
 
         Returns:
             The secret, the session, and whether it is new.
 
         Raises:
-            DemoRateLimitError: After too many wrong codes or new sessions.
-            InvalidAccessCodeError: If the code is wrong.
+            DemoRateLimitError: After too many new sessions, from this address or
+                from all visitors together.
             DemoFullError: If too many sessions are running.
         """
         if current_secret is not None:
@@ -117,7 +111,7 @@ class DemoSessionService:
             if current is not None:
                 return current_secret, current, False
 
-        await self._check_access(access_code, client)
+        await self._limit_new_sessions(client)
 
         # 32 random bytes: impossible to guess.
         secret = secrets.token_urlsafe(32)
@@ -258,36 +252,28 @@ class DemoSessionService:
         async with self._database.begin():
             return await self._actors.find_restaurants(session.restaurant_ids)
 
-    # Lets only people in who know the code.
-    async def _check_access(self, access_code: SecretStr, client: str) -> None:
-        """Count the attempt, and then compare the code.
+    # Keeps one visitor from starting demonstrations again and again.
+    async def _limit_new_sessions(self, client: str) -> None:
+        """Count one new session of a network address, and refuse it if it is too much.
 
-        Counting comes first, so that many guesses at the same moment cannot slip
-        through. A right code is taken back afterwards: only wrong ones count.
+        Counting comes first, so that many requests at the same moment cannot slip
+        through. Visitors who already have a session never get here.
 
         Args:
-            access_code: Code the visitor entered.
             client: The visitor's network address.
 
         Raises:
-            DemoRateLimitError: After too many wrong codes, even with the right one.
-            InvalidAccessCodeError: If the code is wrong.
+            DemoRateLimitError: After too many new sessions from this address.
         """
         attempts, wait = await self._sessions.count_attempt(
             client, self._settings.demo_attempt_window_seconds
         )
         if attempts > self._settings.demo_max_attempts:
-            logger.warning("Demo access blocked after too many attempts")
-            raise DemoRateLimitError("Too many attempts. Please wait a while.", wait)
-        # compare_digest takes equally long for every wrong code. "==" stops at the
-        # first difference, which would reveal how much of a guess was right.
-        if not hmac.compare_digest(
-            access_code.get_secret_value().encode(),
-            self._settings.demo_access_code.get_secret_value().encode(),
-        ):
-            logger.warning("Demo access refused: wrong code")
-            raise InvalidAccessCodeError
-        await self._sessions.forgive_attempt(client)
+            logger.warning("Demo start blocked after too many new sessions")
+            raise DemoRateLimitError(
+                "Too many demos were started from your network. Please wait a while.",
+                wait,
+            )
 
     # Takes one of the limited places.
     async def _reserve(self, secret: str) -> datetime:

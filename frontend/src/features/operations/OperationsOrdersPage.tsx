@@ -206,7 +206,7 @@ function OrdersContent() {
 export function OperationsOrdersPage() {
   const { title, description } = operationsSections.orders;
   return (
-    <OperationsPage title={title} description={description}>
+    <OperationsPage title={title} description={description} guide="orders">
       <OrdersContent />
     </OperationsPage>
   );

@@ -47,7 +47,7 @@ function CustomerHome() {
 /** Customer portal: a new order and all earlier ones, in one column for phones. */
 export function CustomerPage() {
   return (
-    <PortalLayout portal={customerPortal} width="narrow">
+    <PortalLayout portal={customerPortal} guide="customer" width="narrow">
       <CustomerHome />
     </PortalLayout>
   );

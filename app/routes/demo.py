@@ -26,7 +26,6 @@ from app.schemas.demo import (
     DemoSessionResponse,
     DemoSessionStatusResponse,
     RestaurantListResponse,
-    StartDemoRequest,
 )
 from app.schemas.orders import OrderResponse
 
@@ -50,7 +49,7 @@ _NO_SESSION = {
     "/session",
     status_code=status.HTTP_201_CREATED,
     # The second one counts the requests of visitors who already have a session.
-    # Everybody else needs the code, and the attempts to enter it are counted.
+    # The sessions that everybody else starts are counted for each network address.
     dependencies=[Depends(require_demo_header), Depends(find_demo_session)],
     responses={
         status.HTTP_200_OK: {
@@ -59,11 +58,11 @@ _NO_SESSION = {
         },
         status.HTTP_403_FORBIDDEN: {
             "model": ErrorResponse,
-            "description": "The access code is wrong, or X-Demo-Request is missing",
+            "description": "X-Demo-Request is missing",
         },
         status.HTTP_429_TOO_MANY_REQUESTS: {
             "model": ErrorResponse,
-            "description": "Too many attempts, or too many new sessions",
+            "description": "Too many new sessions",
         },
         status.HTTP_503_SERVICE_UNAVAILABLE: {
             "model": ErrorResponse,
@@ -72,7 +71,6 @@ _NO_SESSION = {
     },
 )
 async def start_demo(
-    body: StartDemoRequest,
     request: Request,
     response: Response,
     client: ClientAddress,
@@ -81,9 +79,10 @@ async def start_demo(
 ) -> DemoSessionResponse:
     """Start a demonstration with its own customers, restaurants and riders.
 
-    The session is kept in an HttpOnly cookie. This is not a user registration.
+    Everybody may start one, and no request body is needed. The session is kept in an
+    HttpOnly cookie. This is not a user registration.
     """
-    secret, session, created = await controller.start(secret, body, client)
+    secret, session, created = await controller.start(secret, client)
     if not created:
         response.status_code = status.HTTP_200_OK
     settings: Settings = request.app.state.settings

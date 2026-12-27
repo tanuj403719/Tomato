@@ -331,7 +331,7 @@ function FleetMapContent() {
 export function FleetMapPage() {
   const { title, description } = operationsSections.map;
   return (
-    <OperationsPage title={title} description={description}>
+    <OperationsPage title={title} description={description} guide="map">
       <FleetMapContent />
     </OperationsPage>
   );

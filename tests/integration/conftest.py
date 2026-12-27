@@ -23,7 +23,6 @@ from tests.integration.factories import cancelled_and_refunded
 
 WEBHOOK_SECRET = "integration-test-secret"
 JWT_SECRET = "integration-test-secret-for-signing-tokens"
-DEMO_ACCESS_CODE = "integration-test-access-code"
 OPERATOR_CODE = "integration-test-operator-code"
 
 
@@ -89,9 +88,10 @@ async def settings(migrated_database: URL) -> AsyncIterator[Settings]:
         jwt_secret=JWT_SECRET,
         eval_api_enabled=True,
         demo_mode_enabled=True,
-        demo_access_code=DEMO_ACCESS_CODE,
         # Tests talk plain HTTP, over which a secure cookie would not be sent back.
         demo_cookie_secure=False,
+        # All visitors of a test have the same address, and some tests start many demos.
+        demo_max_attempts=1000,
         # Tests ask much faster than people. The limits have tests of their own.
         demo_requests_per_second=10_000,
         demo_operations_per_second=10_000,

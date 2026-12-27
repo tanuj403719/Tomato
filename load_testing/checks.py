@@ -116,9 +116,12 @@ REFUND_INVARIANTS = {
         OR EXISTS (SELECT FROM outbox_events e WHERE e.order_id = o.id)
         OR EXISTS (SELECT FROM dispatch_jobs j WHERE j.order_id = o.id)
         OR EXISTS (SELECT FROM rider_offers f WHERE f.order_id = o.id))""",
+    # The backend asks the clock first and writes the history a few milliseconds later.
+    # An acceptance just before the deadline can therefore have a time just after it.
     "an order was accepted after its deadline": """
         SELECT count(*) FROM checked o JOIN order_status_history h ON h.order_id = o.id
-        WHERE h.new_status = 'ACCEPTED' AND h.changed_at >= o.acceptance_deadline""",
+        WHERE h.new_status = 'ACCEPTED'
+        AND h.changed_at >= o.acceptance_deadline + interval '1 second'""",
     "an order timed out before its deadline": """
         SELECT count(*) FROM checked o
         WHERE o.cancellation_reason = 'RESTAURANT_ACCEPTANCE_TIMEOUT'

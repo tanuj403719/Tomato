@@ -35,7 +35,7 @@ export const riderCapacity: ScenarioDefinition = {
   concept: "A limit that also holds under pressure",
   description:
     "One rider accepts three orders and is full. The fourth order goes to somebody else. After one delivery, the first rider is asked again.",
-  expectedSeconds: 10,
+  expectedSeconds: 20,
   maximumSeconds: 180,
   preconditions: ["workers", "free-riders", "time"],
   afterCancelling:

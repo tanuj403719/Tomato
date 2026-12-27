@@ -14,7 +14,7 @@ from app.core.config import Settings
 from app.core.security import ActorRole
 from app.dependencies.operations import OPERATOR_COOKIE
 from app.main import create_app
-from tests.integration.conftest import DEMO_ACCESS_CODE, OPERATOR_CODE
+from tests.integration.conftest import OPERATOR_CODE
 from tests.integration.demo import (
     DEMO_HEADER,
     open_browser,
@@ -107,11 +107,11 @@ async def test_sign_in_sets_a_protected_cookie(settings: Settings) -> None:
 async def test_nothing_of_the_demonstration_opens_the_system(
     client: AsyncClient,
 ) -> None:
-    """Neither a visitor's cookie and code, nor the token of any role, is enough."""
+    """Neither a visitor's cookie, nor the token of any role, is enough."""
     assert (await client.get(SYSTEM_PATH)).status_code == 401
     demo = (await request_demo(client)).json()
     assert (await client.get(SYSTEM_PATH)).status_code == 401
-    assert (await sign_in(client, DEMO_ACCESS_CODE)).status_code == 403
+    assert (await sign_in(client, "")).status_code == 403
 
     tokens = [
         actor["token"]

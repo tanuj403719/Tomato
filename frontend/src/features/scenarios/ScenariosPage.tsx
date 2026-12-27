@@ -38,7 +38,7 @@ function TidyUp({
         <p className="font-medium">Is an older order in the way?</p>
         <p className="mt-0.5 text-muted-foreground">
           Let the riders deliver everything that is still open, or end this demo and start
-          a fresh one with the access code. A fresh demo has new riders and no orders.
+          a new one. A fresh demo has new riders and no orders.
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -151,7 +151,12 @@ function ScenarioCenter() {
 export function ScenariosPage() {
   const { title, description } = operationsSections.scenarios;
   return (
-    <OperationsPage title={title} description={description} needsDemo={false}>
+    <OperationsPage
+      title={title}
+      description={description}
+      guide="scenarios"
+      needsDemo={false}
+    >
       <RequireDemo>
         <ScenarioCenter />
       </RequireDemo>

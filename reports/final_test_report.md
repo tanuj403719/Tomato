@@ -225,3 +225,28 @@ Tests that never find anything are suspicious. During Task 16, they found:
 | Safari itself | Its engine was tested under Linux. The test tool has a defect with it on this version of macOS |
 | Screen readers | Checked automatically with axe-core, but not by a person who uses one |
 | A comparison with the original problem statement | It is not in the project, see [requirements_audit.md](requirements_audit.md) |
+
+## After Task 16.1
+
+The numbers above belong to Task 16. Time limits, refunds and several actors came later.
+
+| Tests | Result |
+|---|---|
+| Backend | 1,392 passed, 0 failed, with at most three groups at the same time. With eight groups at once on a busy laptop, up to four tests that measure time failed, different ones each time |
+| Website | 358 passed, 0 failed. Types, ESLint, Prettier and build without a message |
+| Chromium with the real system, port 4200 | 46 passed, 0 failed, in 7.5 minutes. All twelve scenarios, also with a look into the database |
+| Firefox, port 4200 | 8 of 8 tests about sessions and isolation |
+| `load_testing crashes` | A worker killed before it could record a refund: one refund, one success. A deadline that passed without a worker: cancelled and refunded 1.4 s after its start |
+| `load_testing races` | One result for every order. The first run reported one acceptance after the deadline: see below |
+
+**What the race run had found.** The rule in the test compared the deadline with the time at which the history was written. The backend reads the clock first and writes
+afterwards. In a repetition, the difference was 1.6 milliseconds. So the backend was right, and the rule now allows one second between both. The exact limit is checked by
+the integration tests.
+
+**Not tested again after this task:** the production containers, WebKit, and the load profiles. No new performance numbers were measured.
+
+## After Task 16.2
+
+The access code of the demonstration was removed. The rows above about guessing it describe the state before. The same counter now limits new demonstrations
+for each network address (`test_new_sessions_are_limited_per_address`). Results: 1,383 backend tests, 373 website tests and 42 browser tests passed, none failed.
+The four browser tests about failures and the production containers were not repeated.

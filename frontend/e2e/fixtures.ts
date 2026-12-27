@@ -6,7 +6,6 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
-import { ACCESS_CODE } from "./environment.ts";
 import type { DemoSession, Order, Restaurant } from "../src/types/api.ts";
 
 /** One transparent pixel, instead of an image from the map server. */
@@ -47,10 +46,9 @@ export class Demo {
     this.context = page.context();
   }
 
-  /** Enters the code on the landing page, as a judge does. */
+  /** Starts a demo on the landing page, as a judge does. */
   async start() {
     await this.page.goto("/");
-    await this.page.getByLabel("Access code").fill(ACCESS_CODE);
     await this.page.getByRole("button", { name: "Start demo" }).click();
     await expect(this.page.getByRole("button", { name: "End demo" })).toBeVisible();
   }

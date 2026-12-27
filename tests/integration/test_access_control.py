@@ -40,7 +40,7 @@ pytestmark = [
 class Access(StrEnum):
     """The ways to prove who you are, or that you may do something."""
 
-    # The answer contains nothing private, or the body must contain an access code.
+    # Nothing private is shown, or the body must contain the code of the operators.
     OPEN = "nothing"
     SIGNATURE = "the signature of the payment provider"
     ACTOR = "the token of any role"
@@ -70,7 +70,8 @@ ROUTES: dict[tuple[str, str], Access] = {
     ("POST", "/api/riders/{rider_id}/location"): Access.RIDER,
     ("GET", "/api/riders/{rider_id}/offers"): Access.RIDER,
     ("POST", "/api/riders/{rider_id}/offers/{offer_id}/accept"): Access.RIDER,
-    # Starting needs the access code. Reading without a cookie answers "no session".
+    # Everybody may start a demo of their own, within the limits. Reading without a
+    # cookie answers "no session".
     ("POST", "/api/demo/session"): Access.OPEN,
     ("GET", "/api/demo/session"): Access.OPEN,
     ("DELETE", "/api/demo/session"): Access.OPEN,

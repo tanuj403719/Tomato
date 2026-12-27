@@ -53,14 +53,13 @@ OPERATOR_VIEW = ((10, (("/api/operations/system", ""),)),)
 def create_viewer_settings(number: int) -> dict[str, Any]:
     """Return settings with which the viewers can start their demonstrations.
 
-    The codes are new every time and never leave this process and its children.
+    The operator code is new every time and never leaves this process and its children.
 
     Args:
         number: Number of viewers.
     """
     return {
         "demo_mode_enabled": True,
-        "demo_access_code": secrets.token_urlsafe(24),
         "demo_max_active_sessions": number,
         "demo_max_new_sessions_per_hour": number,
         "demo_max_attempts": number,
@@ -190,17 +189,10 @@ class Viewers:
 
     # Starts one demonstration.
     async def _open_demo(self) -> None:
-        """Enter the code, bring a rider online, and deliver some orders."""
+        """Start a demo, bring a rider online, and deliver some orders."""
         browser = self._create_browser()
         self._browsers.append(browser)
-        code = self._settings.demo_access_code
-        assert code is not None
-        demo = await self._send(
-            browser,
-            "POST",
-            "/api/demo/session",
-            json={"access_code": code.get_secret_value()},
-        )
+        demo = await self._send(browser, "POST", "/api/demo/session")
         found = await self._send(browser, "GET", "/api/demo/restaurants")
         [place] = [
             {"lat": item["latitude"], "lng": item["longitude"]}

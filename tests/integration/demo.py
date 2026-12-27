@@ -9,7 +9,6 @@ from httpx import ASGITransport, AsyncClient, Response
 
 from app.core.config import Settings
 from app.main import create_app
-from tests.integration.conftest import DEMO_ACCESS_CODE
 from tests.integration.order_api import TestActor, order_body, place_order
 
 SESSION_PATH = "/api/demo/session"
@@ -55,18 +54,13 @@ async def open_browser(
 
 
 # Sends a request to start a demonstration.
-async def request_demo(
-    browser: AsyncClient, access_code: str = DEMO_ACCESS_CODE
-) -> Response:
+async def request_demo(browser: AsyncClient) -> Response:
     """Ask for a demo session.
 
     Args:
         browser: The visitor's browser. It keeps the cookie.
-        access_code: Code the visitor enters.
     """
-    return await browser.post(
-        SESSION_PATH, json={"access_code": access_code}, headers=DEMO_HEADER
-    )
+    return await browser.post(SESSION_PATH, headers=DEMO_HEADER)
 
 
 # Starts a demonstration that must succeed.

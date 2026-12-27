@@ -1,6 +1,6 @@
 """A complete isolated copy of the system with its website, for tests in a real browser.
 
-    uv run python -m load_testing stack --env isolated --access-code CODE
+    uv run python -m load_testing stack --env isolated
 
 The website is then at http://127.0.0.1:4200. ``--website-port`` chooses another port.
 
@@ -82,12 +82,10 @@ _OFFERS = """
 
 
 # Describes the configuration of the copy.
-def create_stack_settings(access_code: str, **changes: Any) -> Settings:
+def create_stack_settings(**changes: Any) -> Settings:
     """Return settings like those of the public demo, with limits that fit to tests.
 
     Args:
-        access_code: Code that starts a demo. The caller chooses it, so that no code is
-            printed anywhere.
         **changes: Settings that differ from that.
     """
     return create_settings(
@@ -96,7 +94,6 @@ def create_stack_settings(access_code: str, **changes: Any) -> Settings:
         **{
             "eval_api_enabled": False,
             "demo_mode_enabled": True,
-            "demo_access_code": access_code,
             # The browser reaches the website over HTTP here.
             "demo_cookie_secure": False,
             "dispatch_offer_batch_size": 3,

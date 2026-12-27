@@ -1,6 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
 import {
-  ACCESS_CODE,
   ALLOWS_OWN_CERTIFICATE,
   BASE_URL,
   CONTROL_URL,
@@ -15,7 +14,7 @@ import {
  *
  * Playwright starts an isolated copy of the system by itself, and stops it at the end. If a copy is
  * running already, it uses that one. The development data is never touched. To test another copy,
- * such as the production containers, set E2E_BASE_URL and E2E_ACCESS_CODE.
+ * such as the production containers, set E2E_BASE_URL.
  */
 export default defineConfig({
   testDir: "./e2e",
@@ -65,7 +64,7 @@ export default defineConfig({
   ],
   webServer: isOwnStack
     ? {
-        command: `uv run python -m load_testing stack --env isolated --access-code ${ACCESS_CODE}`,
+        command: "uv run python -m load_testing stack --env isolated",
         cwd: "..",
         // Answers only after everything else has started.
         url: `${CONTROL_URL}/violations`,

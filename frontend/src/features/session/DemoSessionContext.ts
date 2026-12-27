@@ -33,8 +33,8 @@ export interface ActiveDemo extends DemoActors {
 /** What the context offers. */
 export interface DemoSessionValue {
   demo: DemoState;
-  /** Starts a session. Rejects with an `ApiError`, for example if the code is wrong. */
-  start: (accessCode: string) => Promise<void>;
+  /** Starts a session. Rejects with an `ApiError`, for example if too many are running. */
+  start: () => Promise<void>;
   /** Ends the session. Rejects with an `ApiError` if the server was not reached. */
   end: () => Promise<void>;
 }

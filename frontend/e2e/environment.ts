@@ -20,6 +20,3 @@ export const ALLOWS_OWN_CERTIFICATE = process.env.E2E_OWN_CERTIFICATE === "1";
  * directly from PostgreSQL and can stop programs. See load_testing/stack.py.
  */
 export const CONTROL_URL = isOwnStack ? "http://127.0.0.1:4191" : null;
-
-/** Code that starts a demo. This one is valid only in the isolated copy, so it is no secret. */
-export const ACCESS_CODE = process.env.E2E_ACCESS_CODE ?? "code-for-browser-tests";

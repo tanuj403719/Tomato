@@ -18,7 +18,6 @@ from app.exceptions.demo import (
     DemoRateLimitError,
     DemoScopeError,
     DemoSessionRequiredError,
-    InvalidAccessCodeError,
 )
 from app.exceptions.limits import (
     DemoOrderQuotaError,
@@ -95,7 +94,6 @@ ERROR_STATUS_CODES: dict[type[ApplicationError], int] = {
     # Tracking
     TrackingUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
     # Demonstration
-    InvalidAccessCodeError: status.HTTP_403_FORBIDDEN,
     DemoSessionRequiredError: status.HTTP_401_UNAUTHORIZED,
     DemoHeaderMissingError: status.HTTP_403_FORBIDDEN,
     DemoScopeError: status.HTTP_403_FORBIDDEN,

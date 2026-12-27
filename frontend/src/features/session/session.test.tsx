@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ACCESS_CODE, startFakeBackend, type FakeBackend } from "@/test/fakeBackend";
+import { startFakeBackend, type FakeBackend } from "@/test/fakeBackend";
 import { renderApp } from "@/test/renderApp";
 
 let backend: FakeBackend;
@@ -14,15 +14,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Enters a code and starts the demonstration. */
-async function startDemo(code: string) {
-  await userEvent.type(await screen.findByLabelText("Access code"), code);
-  await userEvent.click(screen.getByRole("button", { name: "Start demo" }));
+/** Starts the demonstration with one click. */
+async function startDemo() {
+  await userEvent.click(await screen.findByRole("button", { name: "Start demo" }));
 }
 
 test("a visitor starts a demo on the landing page and continues to a portal", async () => {
   const router = renderApp();
-  await startDemo(ACCESS_CODE);
+  await startDemo();
 
   await userEvent.click(
     await screen.findByRole("link", { name: "Open Customer Portal" }),
@@ -33,33 +32,34 @@ test("a visitor starts a demo on the landing page and continues to a portal", as
   expect(screen.getByText(/^Demo ends in (2 h 0|1 h 59) min$/)).toBeInTheDocument();
 });
 
-test("neither the code nor a token is stored or put into the address", async () => {
+test("no token is stored or put into the address, and no code is asked for", async () => {
   const router = renderApp("/customer");
-  await startDemo(ACCESS_CODE);
+  await startDemo();
   await screen.findByRole("button", { name: "Place order" });
 
   expect(localStorage).toHaveLength(0);
   expect(sessionStorage).toHaveLength(0);
   expect(router.state.location.search).toBe("");
   for (const { path } of backend.requests) {
-    expect(path).not.toMatch(/token|right-access-code/);
+    expect(path).not.toMatch(/token/);
   }
-  // The code travels only once, in the body of the request that needs it.
-  const withCode = backend.requests.filter(({ body }) =>
-    JSON.stringify(body ?? "").includes(ACCESS_CODE),
-  );
-  expect(withCode).toHaveLength(1);
+  const [started] = backend.received("POST", /session/);
+  expect(started!.body).toBeFalsy();
 });
 
-test("a wrong code is explained, and the next attempt can succeed", async () => {
+test("a reached limit is explained, and the next attempt can succeed", async () => {
+  backend.disturb("POST", /session/, {
+    kind: "answer",
+    status: 503,
+    detail: "All demo places are in use. Please try again later.",
+  });
   renderApp();
-  await startDemo("wrong");
+  await startDemo();
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "The access code is not correct",
+    "All demo places are in use",
   );
 
-  await userEvent.clear(screen.getByLabelText("Access code"));
-  await startDemo(ACCESS_CODE);
+  await startDemo();
 
   expect(
     await screen.findByRole("link", { name: "Open Customer Portal" }),
@@ -68,13 +68,13 @@ test("a wrong code is explained, and the next attempt can succeed", async () => 
 
 test("the start button is locked while the request is running", async () => {
   renderApp();
-  await screen.findByLabelText("Access code");
+  await screen.findByRole("button", { name: "Start demo" });
   const release = backend.hold("POST", /session/);
-  await startDemo(ACCESS_CODE);
+  await startDemo();
 
   const button = screen.getByRole("button", { name: "Starting…" });
   expect(button).toBeDisabled();
-  await userEvent.type(screen.getByLabelText("Access code"), "{Enter}");
+  await userEvent.click(button);
   release();
 
   await screen.findByRole("link", { name: "Open Customer Portal" });
@@ -87,7 +87,7 @@ test("the session is still there after a reload", async () => {
   expect(
     await screen.findByRole("link", { name: "Open Restaurant Portal" }),
   ).toBeInTheDocument();
-  expect(screen.queryByLabelText("Access code")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start demo" })).not.toBeInTheDocument();
 });
 
 test.each(["/customer", "/customer/orders/000001aa-1", "/restaurant"])(
@@ -107,7 +107,7 @@ test("a server without demo mode is explained", async () => {
   expect(
     await screen.findByText("Demo mode is switched off on this server."),
   ).toBeInTheDocument();
-  expect(screen.queryByLabelText("Access code")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start demo" })).not.toBeInTheDocument();
 });
 
 test("a problem with the server can be tried again", async () => {
@@ -169,7 +169,7 @@ test("a new session never shows data of the old one, not even for a moment", asy
   await userEvent.click(screen.getByRole("button", { name: "End demo" }));
   const release = backend.hold("GET", /^\/api\/orders$/);
 
-  await startDemo(ACCESS_CODE);
+  await startDemo();
 
   const history = await screen.findByRole("region", {
     name: "Orders of Demo Customer 1",

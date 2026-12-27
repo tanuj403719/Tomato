@@ -155,7 +155,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings.eval_api_enabled:
         logger.warning("Evaluator API enabled: anyone can create actors and tokens")
         app.include_router(eval_routes.router)
-    # Likewise. The access code protects it, so it may be public for a demonstration.
+    # Likewise. Everybody may start a demonstration. Limits protect the server, and each
+    # visitor sees only their own data.
     if settings.demo_mode_enabled:
         logger.info("Demo mode enabled")
         app.include_router(demo.router)

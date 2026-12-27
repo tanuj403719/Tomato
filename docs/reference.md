@@ -110,7 +110,8 @@ Restaurants are placed within 3 km of `near`. Each count can be 0 to 10,000 and
 ## Demo mode
 
 The website needs actors: somebody who orders, a restaurant that cooks, and riders. Demo mode creates
-them for a visitor who knows an access code. It is **off by default**.
+them for every visitor who clicks **Start demo**. No code is needed, and [limits](#limits) protect the server. It is
+**off by default**.
 
 ### Turn it on
 
@@ -118,7 +119,6 @@ Add this to `.env` and restart the backend:
 
 ```bash
 DEMO_MODE_ENABLED=true
-DEMO_ACCESS_CODE=...        # At least 16 characters, for example from: openssl rand -hex 16
 DEMO_COOKIE_SECURE=false    # Only for local development over http://
 ```
 
@@ -128,13 +128,12 @@ seems to have no session.
 | Setting | Default | Meaning |
 |---|---|---|
 | `DEMO_MODE_ENABLED` | `false` | Adds the endpoints below. Otherwise they answer 404 |
-| `DEMO_ACCESS_CODE` | empty | What visitors must enter. At least 16 characters |
 | `DEMO_COOKIE_SECURE` | `true` | Sends the cookie only over HTTPS. Must be `true` in production |
 | `DEMO_SESSION_LIFETIME_SECONDS` | 7200 | A session ends after this time, however much it is used |
 | `DEMO_TOKEN_LIFETIME_SECONDS` | 900 | Lifetime of the tokens. The website fetches new ones |
 | `DEMO_MAX_ACTIVE_SESSIONS` | 5 | Sessions at the same time |
 | `DEMO_MAX_NEW_SESSIONS_PER_HOUR` | 20 | New sessions of all visitors together |
-| `DEMO_MAX_ATTEMPTS`, `DEMO_ATTEMPT_WINDOW_SECONDS` | 10 in 600 s | Wrong codes per network address. Right ones do not count |
+| `DEMO_MAX_ATTEMPTS`, `DEMO_ATTEMPT_WINDOW_SECONDS` | 10 in 600 s | New sessions per network address. Continuing a running one does not count |
 | `DEMO_LATITUDE`, `DEMO_LONGITUDE` | 28.61, 77.03 | Centre of the demonstration |
 
 What one demonstration may do is under [Limits](#limits).
@@ -146,13 +145,13 @@ other websites, see [Security of the demo](#security-of-the-demo).
 
 | Endpoint | Purpose | Answers |
 |---|---|---|
-| `POST /api/demo/session` | Start | 201 new, 200 already running, 403 wrong code or missing header, 429 too many attempts or new sessions, 503 all places taken |
+| `POST /api/demo/session` | Start | 201 new, 200 already running, 403 missing header, 429 too many new sessions, 503 all places taken |
 | `GET /api/demo/session` | Read the session and get new tokens | 200, with `"session": null` if there is none |
 | `DELETE /api/demo/session` | End | 204, also without a session |
 | `GET /api/demo/restaurants` | Restaurants of this session | 200, 401 without a session |
 | `POST /api/demo/orders/{order_id}/payment` | Pay with simulated money. Also needs the customer's token | 200 with the order, 401, 403 for somebody else's order, 404, 409 if cancelled |
 
-`POST /api/demo/session` takes `{"access_code": "..."}` and returns, together with the cookie:
+`POST /api/demo/session` has no body and returns, together with the cookie:
 
 ```json
 {
@@ -179,13 +178,10 @@ This creates a customer, a restaurant, three riders and an order in your develop
 ```bash
 API=http://localhost:8000
 JAR=$(mktemp)      # curl keeps the cookie in this temporary file
-printf 'Access code: '; read -rs CODE; echo
 
 # 1. Start. Then again: 200 instead of 201, with the same actors
 start_demo() {
-  jq -n --arg code "$CODE" '{access_code: $code}' | curl -s -b "$JAR" -c "$JAR" \
-    -X POST $API/api/demo/session -H "X-Demo-Request: 1" \
-    -H "Content-Type: application/json" -d @- "$@"
+  curl -s -b "$JAR" -c "$JAR" -X POST $API/api/demo/session -H "X-Demo-Request: 1" "$@"
 }
 DEMO=$(start_demo)
 start_demo -o /dev/null -w 'HTTP %{http_code}\n'      # HTTP 200
@@ -212,7 +208,7 @@ rm "$JAR"
 
 ### Life of a session
 
-1. The code is right and there is a free place: PostgreSQL gets the session, one customer, one restaurant and
+1. No limit is reached and there is a free place: PostgreSQL gets the session, one customer, one restaurant and
    three riders. Redis stores the way from the cookie to the session, and the browser receives the cookie.
 2. Starting again in the same browser returns the same session. Nothing new is created.
 3. While the session lasts, the website fetches new tokens before the old ones expire.
@@ -280,16 +276,16 @@ flowchart LR
 
 ### Security of the demo
 
-- **It is not a user registration.** Everybody with the code may play. Do not publish the code.
+- **It is not a user registration.** Everybody who opens the website may play, but only with actors and orders of their own.
 - The session's secret is only in an HttpOnly cookie, which JavaScript cannot read. Redis stores only its
   SHA-256 hash. The tokens are only in the memory of the page, never in `localStorage` or in an address.
 - `SameSite=Strict` and the header `X-Demo-Request` keep other websites from acting for a visitor.
 - After "End demo", all tokens of the session are refused. The backend looks up the session for each request of a
   demo actor. Tokens of ordinary actors need no such question.
 - Two demonstrations are separate, see [above](#two-demonstrations-never-meet).
-- Attempts are counted per network address. Behind a proxy, such as the one of Vite, all visitors seem to have the same
-  address and share one limit. On a public server, `TRUSTED_PROXIES` tells the API which proxy may name the real one, see
-  [Limits](#limits).
+- New sessions are counted per network address, so one visitor cannot start any number of them. Behind a proxy, such as
+  the one of Vite, all visitors seem to have the same address and share one limit. On a public server, `TRUSTED_PROXIES`
+  tells the API which proxy may name the real one, see [Limits](#limits).
 
 ## Demo scenarios
 
@@ -304,14 +300,14 @@ shows what the backend has really said.
 | **Three Riders, One Order** | Three riders accept at the same moment. Exactly one gets the order, two get HTTP 409 | 5 s |
 | **Offer Expiration and Retry** | Nobody answers for 30 real seconds. The offer expires, and the search goes on by itself | 40 s |
 | **Offline Rider Detection** | A phone goes silent. After 60 real seconds, dispatch no longer asks this rider | 65 s |
-| **Rider Capacity Enforcement** | A rider with three orders is full. The fourth goes to somebody else | 10 s |
+| **Rider Capacity Enforcement** | A rider with three orders is full. The fourth goes to somebody else | 20 s |
 | **Duplicate Order Protection** | The same order arrives several times, also at the same moment. It is created once | 2 s |
 | **Nearby Rider Selection** | Three riders at three distances. Only those inside the search radius are asked | 5 s |
 | **Restaurant Acceptance Timeout** | Nobody accepts a paid order. After the real two minutes it is cancelled and refunded | 125 s |
-| **Restaurant Rejection and Refund** | The restaurant rejects a paid order. The customer gets the money back exactly once | 5 s |
-| **Multiple Customers and Restaurants** | Three customers, three restaurants and four orders at once, without mixing anything up | 45 s |
+| **Restaurant Rejection and Refund** | The restaurant rejects a paid order. The customer gets the money back exactly once | 3 s |
+| **Multiple Customers and Restaurants** | Three customers, three restaurants and four orders at once, without mixing anything up | 13 s |
 | **Restaurant Acceptance Near Timeout** | Accepting just before, exactly at, and after the deadline. There is always one result only | 130 s |
-| **Duplicate Refund Protection** | The same order is rejected five times at once. One refund | 10 s |
+| **Duplicate Refund Protection** | The same order is rejected five times at once. One refund | 7 s |
 
 The times were measured in Chromium with the whole system on one laptop (Apple M2). Nothing is shortened: if a rule says 30 seconds, the
 scenario waits for 30 seconds.
@@ -344,10 +340,10 @@ scenarios, and `.env` is not read:
 
 ```bash
 (cd frontend && npm run build)
-uv run python -m load_testing stack --env isolated --access-code choose-at-least-16-characters
+uv run python -m load_testing stack --env isolated
 ```
 
-Open <http://127.0.0.1:4200> and enter the code you have chosen. Ctrl+C stops it. `uv run python -m load_testing down` deletes its data.
+Open <http://127.0.0.1:4200> and click **Start demo**. Ctrl+C stops it. `uv run python -m load_testing down` deletes its data.
 
 ## Dispatch Control Center
 
@@ -420,7 +416,7 @@ To turn the second group on, add this to `.env` and restart the backend:
 
 ```bash
 OPERATIONS_MODE_ENABLED=true
-OPERATIONS_ACCESS_CODE=...        # At least 16 characters, not the demo code. For example: openssl rand -hex 16
+OPERATIONS_ACCESS_CODE=...        # At least 16 characters. For example: openssl rand -hex 16
 OPERATIONS_COOKIE_SECURE=false    # Only for local development over http://
 ```
 
@@ -1881,7 +1877,7 @@ Dispatch, payments and all other business rules have nothing to do with these li
 | Attempts of one rider to accept | `DEMO_ACCEPTANCES_PER_SECOND` | 2 per second, 10 at once | per API process | 429 |
 | Live connections of one demonstration | `DEMO_MAX_STREAMS` | 12 | per API process | 429 |
 | Live connections of everybody | `TRACKING_MAX_STREAMS` | 2000 | per API process | 503 |
-| Wrong access codes | `DEMO_MAX_ATTEMPTS`, `DEMO_ATTEMPT_WINDOW_SECONDS` | 10 in 600 s | per network address, in Redis | 429 |
+| New demonstrations of one address | `DEMO_MAX_ATTEMPTS`, `DEMO_ATTEMPT_WINDOW_SECONDS` | 10 in 600 s | per network address, in Redis | 429 |
 | Demonstrations at the same time | `DEMO_MAX_ACTIVE_SESSIONS` | 5 | all visitors, in Redis | 503 |
 | New demonstrations | `DEMO_MAX_NEW_SESSIONS_PER_HOUR` | 20 | all visitors, in Redis | 429 |
 | Wrong operator codes | `OPERATIONS_MAX_ATTEMPTS`, `OPERATIONS_ATTEMPT_WINDOW_SECONDS` | 5 in 600 s | per network address, in Redis | 429 |
@@ -1900,7 +1896,7 @@ A limiter can fail in two ways. **Fail-open:** if it is broken, everybody may pa
 | Limiter | If its memory is down |
 |---|---|
 | Token buckets and live connections | Cannot happen. They are in the memory of the API itself |
-| Attempts, active and new demonstrations, operator sign-in | **Closed.** Without Redis, nobody can start a demonstration or sign in (503). Otherwise, an outage would allow endless guesses of the code |
+| Active and new demonstrations, operator sign-in | **Closed.** Without Redis, nobody can start a demonstration or sign in (503). Otherwise, an outage would allow any number of demonstrations and endless guesses of the operator code |
 | Orders of a demonstration | **Closed.** The number is counted in PostgreSQL, in the same transaction as the order. Without PostgreSQL there is no order anyway |
 
 ### Who is asking? Proxies and network addresses
@@ -2148,7 +2144,7 @@ DISPATCH_OFFER_BATCH_SIZE=3 uv run python -m app.workers.dispatch_worker
 
 With the default of 1, the nearest rider is asked first, and the next one after 30 seconds.
 
-1. Open <http://localhost:5173>, enter the access code and click **Start demo**.
+1. Open <http://localhost:5173> and click **Start demo**.
 2. Open **Customer**. The form already contains example values. Click **Place order**. The page of
    the order opens: placed, payment pending.
 3. Open **Restaurant** in a second tab. The order waits under "Awaiting payment" and has no button.
@@ -2319,14 +2315,14 @@ In the Linux container `mcr.microsoft.com/playwright` it works. A single browser
 |---|---|
 | `delivery.spec.ts` | An order through all four portals with live tracking; double clicks change nothing |
 | `scenarios.spec.ts` | All twelve scenarios, cancelling, two tabs, a reload |
-| `session.spec.ts` | Start, reload and end of a demo; no code and no token is stored in the browser |
+| `session.spec.ts` | Start, reload and end of a demo; no token is stored in the browser |
 | `isolation.spec.ts` | Two visitors cannot see or change anything of each other |
 | `docs.spec.ts` | Swagger UI loads and can send a request. Skipped without internet, because its program comes from there |
 | `pages.spec.ts` | Every address directly, four screen widths, rules of accessibility, keyboard, quiet console |
 | `failures.spec.ts` | API, worker, Redis and the network of the visitor fail, and everything recovers |
 
 At the end, a check over all orders of all tests looks for broken business rules, such as an order with two riders. To test another copy of
-the system, set `E2E_BASE_URL` and `E2E_ACCESS_CODE`, see
+the system, set `E2E_BASE_URL`, see
 [Trying it on your own computer](../deploy/README.md#trying-it-on-your-own-computer).
 
 ## Load testing

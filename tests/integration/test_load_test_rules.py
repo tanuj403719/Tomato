@@ -212,8 +212,9 @@ DAMAGES = [
     (
         "an order was accepted after its deadline",
         [
-            f"""UPDATE orders SET acceptance_deadline = (SELECT changed_at
-            FROM order_status_history WHERE order_id = orders.id
+            f"""UPDATE orders SET acceptance_deadline = (SELECT
+            changed_at - interval '1 second' FROM order_status_history
+            WHERE order_id = orders.id
             AND new_status = 'ACCEPTED') WHERE id = {FINISHED}"""
         ],
     ),

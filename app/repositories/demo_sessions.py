@@ -121,15 +121,6 @@ class DemoSessionRepository:
         """
         return await self._attempts.count(client, window_seconds)
 
-    # Takes the attempt of somebody with the right code back.
-    async def forgive_attempt(self, client: str) -> None:
-        """Do not count the last attempt of a network address.
-
-        Args:
-            client: Address of the caller.
-        """
-        await self._attempts.forgive(client)
-
     # Takes one of the limited places.
     async def reserve(
         self, secret: str, lifetime_seconds: int, max_active: int, max_per_hour: int
