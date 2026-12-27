@@ -14,7 +14,7 @@ map. It is built for one city with 50,000 orders a day.
 [Quick demo](#quick-demo) · [Simulated or real?](#what-is-simulated-and-what-is-real) · [Problem](#the-problem) · [Architecture](#architecture) ·
 [How it works](#how-an-order-travels) · [API](#api) · [Getting started](#getting-started) ·
 [Performance](#performance) · [Reliability](#reliability) · [Security](#security) ·
-[Limitations](#limitations) · [All details](docs/reference.md)
+[Limitations](#limitations) · [Architecture in depth](ARCHITECTURE.md) · [All details](docs/reference.md)
 
 ## Quick demo
 
@@ -92,6 +92,9 @@ sounds simple, but many things happen at once:
 | **Judges** | Play [twelve situations](#the-twelve-scenarios) at the push of a button, with real requests and checked results |
 
 ## Architecture
+
+This is the short version. [ARCHITECTURE.md](ARCHITECTURE.md) explains the design in depth: layers, database, concurrency, failures, and the reasons and
+trade-offs behind each decision.
 
 ```mermaid
 flowchart TB
@@ -558,6 +561,7 @@ docs/reference.md   Every endpoint and every command in detail
 
 | Document | Content |
 |---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How the system is built and why, with diagrams, decisions and trade-offs |
 | [docs/reference.md](docs/reference.md) | Every endpoint and command, with examples to try. Settings are explained in [.env.example](.env.example) |
 | [final_performance_report.md](reports/final_performance_report.md) | All measurements, and how they were made |
 | [final_test_report.md](reports/final_test_report.md) | What was tested, and what was not |
