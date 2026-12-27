@@ -1,21 +1,44 @@
 # Deployment readiness
 
-**Date:** 27 December 2026. **Question:** can this project be put on a public server in Task 17?
+**Date:** 27 December 2026. **State: deployed and reachable** at <https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com>.
 
-**Answer: yes, READY FOR TASK 17.** No critical problem is known. But one question needs your answer before anything is deployed:
-[the evaluator API](#blockers-and-open-decisions).
+The project runs on one Linux server at Microsoft Azure, with a trusted certificate and healthy containers. This report separates two things: what was checked
+[on the public server](#the-public-server), and what was tested before on a [local copy](#what-was-really-tested) of the same setup.
 
-Nothing has been deployed. There is no public address yet. Everything below was tried out on a local copy of the production setup: the same images, the
-same Compose file, the same Nginx, real HTTPS with a certificate made by ourselves.
-
+- [The public server](#the-public-server)
 - [Production architecture](#production-architecture)
 - [What the server needs](#what-the-server-needs)
 - [What was really tested](#what-was-really-tested)
 - [Not tested](#not-tested)
-- [Before Task 17 can start](#before-task-17-can-start)
 - [Configuration checklist](#configuration-checklist)
 - [Backup and restore](#backup-and-restore)
-- [Blockers and open decisions](#blockers-and-open-decisions)
+- [Decisions and open points](#decisions-and-open-points)
+
+## The public server
+
+`python3 deploy/check_server.py https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com` was run from another computer on
+27 December 2026 at 17:26 UTC, without `--insecure`. All eleven checks passed:
+
+| Check | Result |
+|---|---|
+| HTTP | Leads to HTTPS (301), and keeps the path |
+| Certificate | Trusted. Issued by Let's Encrypt, valid until 27 March 2027 |
+| Website | Delivered with all protection headers. Pages can be opened directly, and scripts are compressed |
+| `/health` | Healthy: the API reaches PostgreSQL and Redis |
+| `/docs` | Swagger UI is there |
+| `POST /api/eval/actors` | 404, and not listed in the API description |
+| Data without a login | 401 |
+| A request larger than 64 KiB | Refused (413) |
+| PostgreSQL, Redis and API ports | Closed |
+
+**Containers:** all six are healthy, as seen on the server during the deployment. From outside, `/health` confirms only the API, PostgreSQL and Redis. The publisher and the
+worker have no public address.
+
+**Version:** the server runs the release with refunds and without an access code. Its API lists `POST /api/orders/{order_id}/reject`, and the API container starts only
+after all migrations have finished.
+
+**Found during the deployment:** Certbot could not run `deploy/install_certificate.sh`, because Git had stored the file without the permission to execute it. This
+is corrected in Git.
 
 ## Production architecture
 
@@ -73,7 +96,7 @@ come.** How this was calculated: [final_performance_report.md](final_performance
 
 ## What was really tested
 
-All of this ran on 27 December 2026 against the containers of `compose.production.yaml`, on a MacBook (M2, Docker Desktop, images for ARM processors).
+This is about the local copy and not about the public server. All of it ran on 27 December 2026 against the containers of `compose.production.yaml`, on a MacBook (M2, Docker Desktop, images for ARM processors).
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -103,36 +126,31 @@ How to repeat it: [deploy/README.md](../deploy/README.md#trying-it-on-your-own-c
 
 ## Not tested
 
-| What | Why it matters | When it can be checked |
+No result is recorded for these points on the public server:
+
+| What | Why it matters | How it can be checked |
 |---|---|---|
-| A real certificate from Let's Encrypt | It needs a public name. The script that installs it was tested with files arranged in the same way | Task 17 |
-| Restart of the whole server | Docker starts the containers again (`restart: unless-stopped`), but only if Docker itself starts with Linux | Task 17: `sudo reboot`, then `check_server.py` |
-| Speed on a rented server | Its processor is another one and probably slower, and there is a real network in between | Task 17: `docker stats` during the first demonstrations |
-| A complete day | The longest test took ten minutes | After the deployment |
+| Automatic renewal of the certificate | Without it, the certificate ends on 27 March 2027 | `sudo certbot renew --dry-run` |
+| Restart of the whole server | Docker starts the containers again (`restart: unless-stopped`), but only if Docker itself starts with Linux | `sudo reboot`, then `check_server.py` |
+| Speed and load | Its processor is another one and probably slower, and there is a real network in between | `docker stats` during the first demonstrations |
+| Browser tests and all twelve scenarios | They passed on the laptop only | Play the scenarios once on the public address |
+| Killing programs, updating, restoring a backup | Tested on the local copy only | As described in [deploy/README.md](../deploy/README.md) |
+| A complete day | The longest test took ten minutes | Watch it after the deployment |
 | An attack from many computers | Not possible here, and forbidden against others | Never by ourselves |
-
-## Before Task 17 can start
-
-1. **Your permission** to create things that may cost money, and to commit and push the code. The runbook gets the code with `git`, and right now nothing
-   of Tasks 11 to 16 is committed.
-2. **A virtual machine** as described [above](#what-the-server-needs), with Linux, Docker Engine and the Compose plugin.
-3. **A name** that leads to it. Your own domain, or the free name of the machine (`NAME.REGION.cloudapp.azure.com`), which is enough for a certificate.
-4. **Firewall:** 80 and 443 for everybody, 22 only for your own address, nothing else.
-5. **An answer to the question about the evaluator API**, see [Blockers](#blockers-and-open-decisions).
-6. **A place outside of the server** for the backups.
 
 ## Configuration checklist
 
-The first start is described in [deploy/README.md](../deploy/README.md#first-start). To tick off:
+The first start is described in [deploy/README.md](../deploy/README.md#first-start). A tick means: confirmed on the public server. An empty box means only that no
+confirmation is recorded here, not that the point failed.
 
 - [ ] `.env.production` was created from `.env.production.example`, and every `change-me` was replaced by a random value of its own
 - [ ] `chmod 600 .env.production`, and the file is not in Git (`git status` does not show it)
 - [ ] The limits for new demonstrations fit to the number of judges (`DEMO_MAX_ACTIVE_SESSIONS`, `DEMO_MAX_NEW_SESSIONS_PER_HOUR`, `DEMO_MAX_ATTEMPTS`). No code is needed any more
-- [ ] `OPERATIONS_MODE_ENABLED=false`, unless you need the queues of the whole system yourself
+- [x] `OPERATIONS_MODE_ENABLED=false`, unless you need the queues of the whole system yourself
 - [ ] `DISPATCH_OFFER_BATCH_SIZE=3`, so that all three riders of a demonstration are asked at once
-- [ ] The two lines `HTTP_PORT` and `HTTPS_PORT` still have a `#` in front, so that everybody can reach the ports 80 and 443
-- [ ] `tomato ps` shows six programs, all of them *healthy*
-- [ ] `python3 deploy/check_server.py https://ADDRESS` from another computer reports no problem, without `--insecure`
+- [x] The two lines `HTTP_PORT` and `HTTPS_PORT` still have a `#` in front, so that everybody can reach the ports 80 and 443
+- [x] `tomato ps` shows six programs, all of them *healthy*
+- [x] `python3 deploy/check_server.py https://ADDRESS` from another computer reports no problem, without `--insecure`
 - [ ] `sudo certbot renew --dry-run` works
 - [ ] The backup runs every night, and one backup was restored as a test
 - [ ] The cleanup of old demonstrations runs every night
@@ -156,19 +174,14 @@ and that only Nginx may report the address of a visitor. The program checks the 
 Redis needs no backup: positions are sent again within seconds, and missing messages are created again from PostgreSQL. After the loss of the complete
 stream, the first offer came after 62 seconds.
 
-## Blockers and open decisions
-
-**After Task 16.1:** the production containers were not started again with migration `e8f1a6c2d947`. Do that once before the deployment, as described in
-[deploy/README.md](../deploy/README.md#trying-it-on-your-own-computer).
+## Decisions and open points
 
 **Known critical errors in security or correctness: none.** See [security_review.md](security_review.md) and [final_test_report.md](final_test_report.md).
 
-One question can only be answered by you, and it must be answered before the deployment:
-
-> **Does the hackathon call `POST /api/eval/actors` on the public server automatically?** This request gives tokens for up to 10,000 actors to everybody
-> who asks, without a login. That is fine for a test on one's own computer. On a public server, anybody could fill the database. So production mode
-> refuses to start with it. If the hackathon needs it there, it needs a protection first, for example a secret header that only the organisers know.
-> That would be a small change, but it changes the agreed interface, so we did not decide it alone.
+**The evaluator API is off on the public server.** `POST /api/eval/actors` gives tokens for up to 10,000 actors to everybody who asks, without a login. On a public
+server, anybody could fill the database, so production mode refuses to start with it. Judges do not need it for the demo. An automatic evaluation that calls this
+address needs the [local setup](../README.md#getting-started). Whether the hackathon expects it on the public server is not known, see
+[requirements_audit.md](requirements_audit.md#cannot-be-verified-without-the-original).
 
 Smaller decisions with a default that works:
 

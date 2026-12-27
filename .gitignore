@@ -71,3 +71,6 @@ frontend/test-results/
 
 # Passwords and logs of the load tests
 load_testing/.state/
+
+# Personal learning notes, kept only on this computer
+/work_done.md

@@ -1,6 +1,8 @@
 # Final test report
 
-**Date:** 27 December 2026. **Object:** the code of Tasks 1 to 16 as it is in the project folder. Nothing of it is deployed.
+**Date:** 27 December 2026. **Object:** the code of Tasks 1 to 16 as it is in the project folder, tested on a laptop.
+Tasks 16.1 and 16.2 came later. **The latest numbers are [at the end](#after-task-162): 1,383 backend, 373 website and 42 browser tests passed.** The
+project has been deployed since, see [deployment_readiness.md](deployment_readiness.md#the-public-server).
 
 **Result:** everything passed, and nothing was skipped. On the way there, the tests found real mistakes. They were corrected, the tests were repeated, and all of them are listed [below](#problems-found-by-these-tests).
 
@@ -218,7 +220,7 @@ Tests that never find anything are suspicious. During Task 16, they found:
 
 | What | Why |
 |---|---|
-| The public server, a real certificate, a real network | Nothing is deployed yet (Task 17) |
+| The automated tests and load tests against the public server | They ran before the deployment. Only `deploy/check_server.py` was run against it, see [deployment_readiness.md](deployment_readiness.md#the-public-server) |
 | Speed on a processor from Intel or AMD | This computer has an ARM processor. The images for the others were built and tried out, but emulated |
 | 24 hours without a break | The longest test took ten minutes. That proves nothing about a whole day |
 | Real phones | Riders are simulated in the browser. The pages were checked in the widths of phones (320 and 375 pixels) |
@@ -250,3 +252,7 @@ the integration tests.
 The access code of the demonstration was removed. The rows above about guessing it describe the state before. The same counter now limits new demonstrations
 for each network address (`test_new_sessions_are_limited_per_address`). Results: 1,383 backend tests, 373 website tests and 42 browser tests passed, none failed.
 The four browser tests about failures and the production containers were not repeated.
+
+**Checked again after the deployment, on the laptop:** pytest still finds 1,383 backend tests, and its 441 unit tests passed. All 373 website tests passed with
+three workers (`npx vitest run --maxWorkers=3`). With the default number of workers on the same busy computer, two tests failed in one run and one in the next. The
+failure that was examined was a test that ran longer than its limit of 5 seconds.

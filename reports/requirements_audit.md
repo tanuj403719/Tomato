@@ -46,7 +46,7 @@ These decisions were made by us, because the task descriptions said nothing abou
 
 | Question | Our decision |
 |---|---|
-| Must the **evaluator API be reachable on the public server**, for example for an automatic evaluation? | Production mode refuses it, because it gives tokens to everybody. If it is needed, this has to be decided before the deployment |
+| Must the **evaluator API be reachable on the public server**, for example for an automatic evaluation? | No. Production mode refuses it, because it gives tokens to everybody, and the public server answers 404. An automatic evaluation needs the local setup |
 | Exact names of fields and status codes, for example 201 for a new and 200 for a repeated order, 403 for foreign orders, 409 for impossible steps | See the [reference](../docs/reference.md). The request of the evaluator API and the payment webhook follow the examples in the task descriptions |
 | Must riders be asked **one after another**, or may several be asked at once? | One after another by default, three at once in demonstrations |
 | How often is a rider asked again, and does a search ever end? | Again after 30 seconds. It ends only with a rider, or with the demonstration |

@@ -2,33 +2,25 @@
 
 **Every ready order finds its rider, and the customer watches it arrive.**
 
+### ▶ [Open the live demo](https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com)
+
+Click **Start demo**. No account, access code or installation is needed.
+The API can be read and tried in [Swagger UI](https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com/docs).
+
 Tomato Live is the heart of a food delivery service. It takes orders and payments, looks for riders near the
 restaurant, makes sure that exactly one of them gets each order, and shows the customer every step live on a
 map. It is built for one city with 50,000 orders a day.
 
-**Live demo:** *pending.* The project is [prepared for a public server](deploy/README.md), but not deployed yet.
-Until then, [three commands](#quick-demo) start everything on your own computer.
-
-[Quick demo](#quick-demo) · [Problem](#the-problem) · [Architecture](#architecture) ·
+[Quick demo](#quick-demo) · [Simulated or real?](#what-is-simulated-and-what-is-real) · [Problem](#the-problem) · [Architecture](#architecture) ·
 [How it works](#how-an-order-travels) · [API](#api) · [Getting started](#getting-started) ·
 [Performance](#performance) · [Reliability](#reliability) · [Security](#security) ·
 [Limitations](#limitations) · [All details](docs/reference.md)
 
 ## Quick demo
 
-*For judges: five minutes, no configuration.*
+*For judges: about five minutes, no credentials.*
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/),
-[Docker](https://docs.docker.com/get-started/get-docker/) and [Node.js](https://nodejs.org) 22, 24 or 26. These commands
-start a complete system of its own, with its own databases. It uses no settings and no data of yours:
-
-```bash
-uv sync
-(cd frontend && npm ci && npm run build)
-uv run python -m load_testing stack --env isolated
-```
-
-Open <http://127.0.0.1:4200> and click **Start demo**. No code and no account is needed. You get
+Open the [live demo](https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com) and click **Start demo**. You get
 three customers, three restaurants and three riders of your own. Other visitors have theirs, and nobody sees the others.
 Every page has a box **How to test** with the steps, the expected result and the next page.
 
@@ -49,7 +41,32 @@ Every page has a box **How to test** with the steps, the expected result and the
    up*, *Ride to the customer* (up to a minute and a half) and *Mark as delivered*. You need not wait until the rider is there.
 5. Watch the **Customer** window all the time: status and map change by themselves.
 
-Ctrl+C stops everything. `uv run python -m load_testing down` also deletes its data.
+### Run the same demo on your own computer
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/),
+[Docker](https://docs.docker.com/get-started/get-docker/) and [Node.js](https://nodejs.org) 22, 24 or 26. These commands
+start a complete system of its own, with its own databases. It uses no settings and no data of yours:
+
+```bash
+uv sync
+(cd frontend && npm ci && npm run build)
+uv run python -m load_testing stack --env isolated
+```
+
+Then open <http://127.0.0.1:4200>. Ctrl+C stops everything. `uv run python -m load_testing down` also deletes its data.
+
+## What is simulated, and what is real
+
+The people and the money are simulated. The processing is not.
+
+| Simulated | Processed by the real backend |
+|---|---|
+| Customers, restaurants and riders: created for each demo | Every click is an HTTP request, with the same login checks and rules as for any other client |
+| Rider movement: the browser calculates positions along straight lines | Positions are stored in Redis, and the search for nearby riders uses them |
+| The payment provider: no money moves | The payment message is signed, checked and recorded. Refunds are recorded and retried like real ones |
+| The guided scenarios press the buttons for you | PostgreSQL locks decide who wins an order. The outbox, the dispatch worker, the 30-second offers and the live updates run as described below |
+
+The page **Performance** shows stored results of earlier measurements, not live numbers of the public server.
 
 ## The problem
 
@@ -260,11 +277,12 @@ erDiagram
 | `demo_sessions` | Demonstrations. Customers, restaurants, riders and orders can belong to one |
 | `rejected_messages` | Messages that nobody could read, for a person to look at |
 
-[Every column](docs/reference.md#database) · [every constraint, and why it exists](work_done.md)
+[Every column](docs/reference.md#database) · [constraints and indexes, with their reasons as comments](app/models/)
 
 ## API
 
-Swagger UI, where you can read and try every request, is at `/docs`, and in the website under "API documentation".
+Swagger UI, where you can read and try every request, is at [/docs on the live server](https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com/docs), and in the
+website under "API documentation". On your own computer it is at <http://localhost:8000/docs>.
 
 | Request | Who | Purpose |
 |---|---|---|
@@ -479,7 +497,7 @@ Public visitors cannot start such failures. The page **Performance** shows the s
 
 ## Limitations
 
-- **Not deployed yet.** The production setup was tried out on a laptop, but not on a public server.
+- **The public server was not load-tested.** It was checked from outside, but all speed and failure results come from a laptop.
 - **One server.** If the machine fails, the service is down until it is back. There is a backup, but no second server that takes over.
 - **Measured on one laptop**, with people who were simulated by a program on the same machine, for ten minutes at most. That does not prove
   24 hours of operation.
@@ -490,22 +508,25 @@ Public visitors cannot start such failures. The page **Performance** shows the s
 
 ## Deployment
 
-Everything is prepared for one Linux server: images, `compose.production.yaml`, Nginx with HTTPS, a check that refuses unsafe settings,
-backups, and a test for the finished server. **Nothing has been deployed.**
+The project runs on one Linux server at Microsoft Azure: <https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com>.
+`compose.production.yaml` starts Nginx, the API, both workers, PostgreSQL and Redis in containers of their own. Only Nginx can be reached from
+the internet, with a trusted certificate from Let's Encrypt. A check refuses to start with unsafe settings.
 
-- [deploy/README.md](deploy/README.md): step by step, from an empty server to the finished demo
-- [reports/deployment_readiness.md](reports/deployment_readiness.md): what was tested, how large the server should be, what is still missing
+- [deploy/README.md](deploy/README.md): step by step, from an empty server to the finished demo, with updates and backups
+- [reports/deployment_readiness.md](reports/deployment_readiness.md): state of the deployment, what was tested, and what was not
 
 ## Tests
 
 | What is tested | Command | Last result |
 |---|---|---|
-| Every business rule, with a real PostgreSQL and a real Redis | `uv run pytest` | 1,271 passed |
-| Every page and message of the website, with a simulated backend | `cd frontend && npm test` | 336 passed |
-| A real browser and the real system together | `cd frontend && npm run test:e2e` | 41 passed |
+| Every business rule, with a real PostgreSQL and a real Redis | `uv run pytest` | 1,383 passed |
+| Every page and message of the website, with a simulated backend | `cd frontend && npm test` | 373 passed |
+| A real browser and the real system together | `cd frontend && npm run test:e2e` | 42 passed, with all twelve scenarios. Four more tests, which stop programs, last passed one release earlier |
 | Programs killed at the worst moment | `uv run python -m load_testing crashes --env isolated` | Always exactly one delivery |
 | Databases killed, connections cut, many people at once | the same with `outages` or `races` | No order lost, no rule broken |
 | Style and types | `uvx ruff@0.17.8 check .` and `cd frontend && npm run lint && npm run typecheck` | No message |
+
+These are the results of 27 December 2026, on a laptop. The automated tests were not run against the public server.
 
 The backend tests need the containers of [step 3](#3-start-postgresql-and-redis), and create a database of their own beside your data. The
 browser tests and the last tests need the isolated system: `uv run python -m load_testing up`. No test ever touches your data.
@@ -538,9 +559,8 @@ docs/reference.md   Every endpoint and every command in detail
 | Document | Content |
 |---|---|
 | [docs/reference.md](docs/reference.md) | Every endpoint and command, with examples to try. Settings are explained in [.env.example](.env.example) |
-| [work_done.md](work_done.md) | How it was built, task by task, with explanations of the ideas |
 | [final_performance_report.md](reports/final_performance_report.md) | All measurements, and how they were made |
 | [final_test_report.md](reports/final_test_report.md) | What was tested, and what was not |
 | [security_review.md](reports/security_review.md) | Weaknesses, corrections, remaining risks |
 | [requirements_audit.md](reports/requirements_audit.md) | Each requirement, where it is implemented, which test proves it |
-| [deployment_readiness.md](reports/deployment_readiness.md) | Ready for a public server? |
+| [deployment_readiness.md](reports/deployment_readiness.md) | The Azure deployment: state, checks, open points |

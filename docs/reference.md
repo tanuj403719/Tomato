@@ -1,7 +1,7 @@
 # Tomato Live: reference
 
-Every endpoint and every command in detail. The [README](../README.md) gives the overview, and
-[work_done.md](../work_done.md) explains why things were built the way they are. Every setting is explained in
+Every endpoint and every command in detail. The [README](../README.md) gives the overview. The reasons
+behind a rule are written as comments beside the code. Every setting is explained in
 [.env.example](../.env.example), and those that belong to a chapter are also listed there.
 
 **API:** [Endpoints](#endpoints) · [Authentication](#authentication) · [Evaluator API](#evaluator-api) ·
@@ -1043,8 +1043,39 @@ uv run python -m scripts.benchmark_rider_locations
 ```
 
 This takes about half a minute and uses a temporary database and its own Redis
-keys. Close other programs for steadier numbers. Results are in
-[work_done.md](../work_done.md#benchmark).
+keys. Close other programs for steadier numbers.
+
+Results of Task 4, before the later optimisations: Apple M2 with 8 GB of memory, macOS 26.5.2, Docker 29.7.2, Redis 8.12.2,
+PostgreSQL 16.16, everything on one computer. 1,000 samples per value, one request
+at a time. Riders are spread over a circle of 20 km. Each has 5 delivered orders,
+and a third of them are full. Milliseconds:
+
+| Operation | Riders | p50 | p95 | p99 |
+|---|---|---|---|---|
+| Redis `PING` (network only) | 100 | 0.29 | 0.37 | 0.55 |
+| | 1,000 | 0.26 | 0.46 | 0.82 |
+| | 10,000 | 0.30 | 0.36 | 0.47 |
+| Redis `GEOADD` | 100 | 0.37 | 0.62 | 1.23 |
+| | 1,000 | 0.38 | 0.69 | 3.01 |
+| | 10,000 | 0.34 | 0.40 | 0.52 |
+| Location update (our script) | 100 | 0.34 | 0.53 | 0.63 |
+| | 1,000 | 0.43 | 0.65 | 0.93 |
+| | 10,000 | 0.40 | 0.52 | 0.62 |
+| Redis `GEOSEARCH`, nearest 40 | 100 | 0.34 | 0.42 | 0.55 |
+| | 1,000 | 0.55 | 1.29 | 2.99 |
+| | 10,000 | 0.98 | 1.99 | 3.03 |
+| Complete search (Redis and SQL) | 100 | 3.63 | 4.69 | 6.86 |
+| | 1,000 | 3.08 | 5.78 | 8.61 |
+| | 10,000 | 4.85 | 6.97 | 8.82 |
+| Complete HTTP location update | 100 | 1.29 | 1.53 | 2.09 |
+| | 1,000 | 1.39 | 1.65 | 1.94 |
+| | 10,000 | 1.30 | 1.50 | 2.28 |
+
+Within 3 km there were 2, 21 and 235 riders. An HTTP request that does nothing
+(`/health/live`) took 0.64 to 0.67 ms at p50.
+
+These are latencies of single requests on one computer. For the complete system under load, see the
+[performance report](../reports/final_performance_report.md).
 
 ## Outbox publisher
 
@@ -2048,7 +2079,7 @@ erDiagram
     }
 ```
 
-[work_done.md](../work_done.md) explains every column, constraint and index.
+Every constraint and index is defined in [app/models/](../app/models/), with a comment where the reason is not obvious.
 
 ### Migrations
 

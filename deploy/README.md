@@ -1,8 +1,8 @@
 # Running Tomato Live on a public server
 
-This is the step-by-step guide for one server, for example a virtual machine at Azure. Nothing has been
-deployed yet. Everything here was tried out on a local copy of the production setup, see
-[reports/deployment_readiness.md](../reports/deployment_readiness.md).
+This is the step-by-step guide for one server, for example a virtual machine at Azure. The
+[public demo](https://tomato-live-tanuj.indiasouthcentral.cloudapp.azure.com) runs this setup. What was tested locally, and
+what was checked on the public server, is in [reports/deployment_readiness.md](../reports/deployment_readiness.md).
 
 - [How it fits together](#how-it-fits-together)
 - [What the server needs](#what-the-server-needs)
@@ -123,6 +123,9 @@ sudo certbot certonly --webroot --webroot-path "$PWD/deploy/acme" --domain demo.
 [install_certificate.sh](install_certificate.sh) copies the certificate and tells Nginx to use it. Nobody is
 interrupted for longer than a live connection needs to connect again. Certificates are valid for a few months.
 Certbot renews them by itself and then runs the script again. Test it once with `sudo certbot renew --dry-run`.
+
+Certbot can only run the script if it is executable. Git stores this permission. If it was lost, for example because the files
+were copied without Git: `chmod +x deploy/install_certificate.sh`.
 
 After the first visit over HTTPS, browsers refuse to use the name without encryption for one year
 (`Strict-Transport-Security`). So keep the renewal working: `check_server.py` complains if fewer than 14 days are left.
